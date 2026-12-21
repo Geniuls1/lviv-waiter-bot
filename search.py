@@ -1,124 +1,172 @@
+
 import os
-import urllib.request
-import urllib.parse
-import xml.etree.ElementTree as ET
-import json
 import re
-from html import unescape
+import json
+import urllib.request
+from html.parser import HTMLParser
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
 
-QUERIES = [
-    '"офіціант" Львів робота',
-    '"офіціант" Львів підробіток',
-    '"офіціант" Львів банкет',
-    '"офіціант" Львів весілля',
-    '"офіціант" Львів корпоратив',
-    '"офіціант" Львів фуршет',
-    '"офіціант" Львів захід OR подія',
-    '"офіціант" Львів заміна OR підміна',
-    '"офіціант" Львів на зміну',
-    '"офіціант" Львів на день',
-    '"офіціант" Львів терміново',
-    'офіціант Львів вакансія site:work.ua',
-    'офіціант Львів вакансія site:robota.ua',
-    'офіціант Львів робота site:olx.ua',
-    'офіціант Львів робота site:jooble.org',
-    'офіціант Львів вакансія site:jobs.ua',
+CHANNELS = [
+    "waiters_lviv",
+    "lvivjob",
+    "jobslviv",
+    "yerobotalv",
 ]
 
-def clean(text):
-    text = unescape(text or "")
-    text = re.sub(r"<[^>]+>", " ", text)
-    return " ".join(text.split())
+KEYWORDS = [
+    "офіціант",
+    "официант",
+    "офіціантка",
+    "офіціанти",
+    "помічник офіціанта",
+    "ранер",
+    "waiter",
+    "waitress",
+]
 
-def search_one(query):
-    params = urllib.parse.urlencode({
-        "q": query,
-        "hl": "uk",
-        "gl": "UA",
-        "ceid": "UA:uk"
-    })
+EVENT_WORDS = [
+    "банкет",
+    "весілля",
+    "корпоратив",
+    "фуршет",
+    "захід",
+    "подія",
+    "підміна",
+    "заміна",
+]
 
-    url = "https://news.google.com/rss/search?" + params
+class MessageParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.depth = 0
+        self.parts = []
 
-    req = urllib.request.Request(
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+
+        if self.depth:
+            if tag not in ["br", "img", "hr", "input"]:
+                self.depth += 1
+        elif tag == "div" and "tgme_widget_message_text" in attrs.get("class", ""):
+            self.depth = 1
+
+    def handle_endtag(self, tag):
+        if self.depth:
+            self.depth -= 1
+
+    def handle_data(self, data):
+        if self.depth:
+            self.parts.append(data)
+
+def get_page(channel):
+    url = f"https://t.me/s/{channel}"
+
+    request = urllib.request.Request(
         url,
         headers={"User-Agent": "Mozilla/5.0"}
     )
 
-    with urllib.request.urlopen(req, timeout=30) as response:
-        root = ET.fromstring(response.read())
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return response.read().decode("utf-8", errors="ignore")
 
-    jobs = []
+def get_posts(channel):
+    html = get_page(channel)
+    chunks = re.split(
+        r'<div class="tgme_widget_message_wrap',
+        html
+    )
 
-    for item in root.findall(".//item"):
-        title = clean(item.findtext("title"))
-        link = item.findtext("link")
-        description = clean(item.findtext("description"))
+    posts = []
 
-        if link and any(word in title.lower() for word in [
-            "офіціант", "официант", "офіціантка",
-            "waiter", "waitress"
-        ]):
-            jobs.append({
-                "title": title,
-                "description": description[:400],
-                "link": link
-            })
+    for chunk in chunks[1:]:
+        parser = MessageParser()
+        parser.feed(chunk)
 
-    return jobs
+        text = " ".join(" ".join(parser.parts).split())
 
-def search_jobs():
-    all_jobs = {}
+        link_match = re.search(
+            r'<a class="tgme_widget_message_date" href="([^"]+)"',
+            chunk
+        )
 
-    for query in QUERIES:
-        try:
-            for job in search_one(query):
-                all_jobs[job["link"]] = job
-        except Exception as error:
-            print(f"Помилка пошуку: {error}")
+        if not text or not link_match:
+            continue
 
-    return list(all_jobs.values())
+        link = link_match.group(1)
+
+        posts.append({
+            "text": text,
+            "link": link,
+            "channel": channel
+        })
+
+    return posts
+
+def relevant(text):
+    text = text.lower()
+
+    has_waiter = any(word in text for word in KEYWORDS)
+    has_event = any(word in text for word in EVENT_WORDS)
+
+    return has_waiter or has_event
 
 def send_message(text):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
 
-    data = urllib.parse.urlencode({
+    data = json.dumps({
         "chat_id": CHAT_ID,
         "text": text
-    }).encode()
+    }).encode("utf-8")
 
-    req = urllib.request.Request(url, data=data)
+    request = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Content-Type": "application/json"}
+    )
 
-    with urllib.request.urlopen(req, timeout=30) as response:
+    with urllib.request.urlopen(request, timeout=30) as response:
         result = json.loads(response.read())
 
     if not result.get("ok"):
-        raise RuntimeError("Telegram не прийняв повідомлення")
+        raise RuntimeError("Помилка надсилання Telegram")
 
 def main():
     if not BOT_TOKEN or not CHAT_ID:
         raise RuntimeError("Не налаштовано BOT_TOKEN або CHAT_ID")
 
-    jobs = search_jobs()
+    found = {}
 
-    if not jobs:
+    for channel in CHANNELS:
+        try:
+            posts = get_posts(channel)
+
+            for post in posts:
+                if relevant(post["text"]):
+                    found[post["link"]] = post
+
+        except Exception as error:
+            print(f"Помилка каналу {channel}: {error}")
+
+    if not found:
         send_message(
-            "🔎 Перевірив роботу офіціанта у Львові. "
-            "Нових оголошень не знайшов."
+            "🔎 Перевірив відкриті Telegram-канали. "
+            "Відповідних оголошень поки не знайшов."
         )
         return
 
-    send_message(f"🍽️ Знайдено оголошень: {len(jobs)}")
+    send_message(
+        f"🍽️ Знайдено оголошень: {len(found)}"
+    )
 
-    for job in jobs[:15]:
+    for post in list(found.values())[:15]:
         message = (
-            f"🍽️ {job['title']}\n\n"
-            f"{job['description']}\n\n"
-            f"🔗 {job['link']}"
+            f"🍽️ Оголошення з @{post['channel']}\n\n"
+            f"{post['text'][:2500]}\n\n"
+            f"🔗 {post['link']}"
         )
+
         send_message(message)
 
 if __name__ == "__main__":
