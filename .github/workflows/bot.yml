@@ -16,6 +16,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Restore deduplication state
+        uses: actions/cache@v4
+        with:
+          path: .job_state.json
+          key: job-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            job-state-
+
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
