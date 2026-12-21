@@ -1,9 +1,8 @@
-
 import os
 import re
 import json
 import urllib.request
-from html.parser import HTMLParser
+from html import unescape
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
@@ -13,111 +12,101 @@ CHANNELS = [
     "lvivjob",
     "jobslviv",
     "yerobotalv",
+    "joblviv",
 ]
+
+SITES = {
+    "Work.ua": "https://www.work.ua/jobs-lviv-%D0%BE%D1%84%D1%96%D1%86%D1%96%D0%B0%D0%BD%D1%82/",
+    "Robota.ua": "https://robota.ua/zapros/ofitsiant/lviv",
+}
 
 KEYWORDS = [
-    "офіціант",
-    "официант",
-    "офіціантка",
-    "офіціанти",
-    "помічник офіціанта",
-    "ранер",
-    "waiter",
-    "waitress",
+    "офіціант", "официант", "офіціантка",
+    "официантка", "ранер", "помічник офіціанта",
+    "бармен-офіціант", "waiter", "waitress",
+    "банкет", "весілля", "корпоратив", "фуршет",
+    "підміна офіціанта", "офіціант на захід",
 ]
 
-EVENT_WORDS = [
-    "банкет",
-    "весілля",
-    "корпоратив",
-    "фуршет",
-    "захід",
-    "подія",
-    "підміна",
-    "заміна",
-]
-
-class MessageParser(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.depth = 0
-        self.parts = []
-
-    def handle_starttag(self, tag, attrs):
-        attrs = dict(attrs)
-
-        if self.depth:
-            if tag not in ["br", "img", "hr", "input"]:
-                self.depth += 1
-        elif tag == "div" and "tgme_widget_message_text" in attrs.get("class", ""):
-            self.depth = 1
-
-    def handle_endtag(self, tag):
-        if self.depth:
-            self.depth -= 1
-
-    def handle_data(self, data):
-        if self.depth:
-            self.parts.append(data)
-
-def get_page(channel):
-    url = f"https://t.me/s/{channel}"
-
+def get_page(url):
     request = urllib.request.Request(
         url,
         headers={"User-Agent": "Mozilla/5.0"}
     )
-
     with urllib.request.urlopen(request, timeout=30) as response:
         return response.read().decode("utf-8", errors="ignore")
 
-def get_posts(channel):
-    html = get_page(channel)
-    chunks = re.split(
-        r'<div class="tgme_widget_message_wrap',
-        html
-    )
+def clean_html(html):
+    html = re.sub(r"<script.*?</script>", " ", html, flags=re.S)
+    html = re.sub(r"<style.*?</style>", " ", html, flags=re.S)
+    html = re.sub(r"<[^>]+>", " ", html)
+    return " ".join(unescape(html).split())
 
+def relevant(text):
+    text = text.lower()
+    return any(word in text for word in KEYWORDS)
+
+def telegram_posts(channel):
+    html = get_page(f"https://t.me/s/{channel}")
+    chunks = re.split(r'<div class="tgme_widget_message_wrap', html)
     posts = []
 
     for chunk in chunks[1:]:
-        parser = MessageParser()
-        parser.feed(chunk)
-
-        text = " ".join(" ".join(parser.parts).split())
-
+        text_match = re.search(
+            r'<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>',
+            chunk,
+            re.S
+        )
         link_match = re.search(
             r'<a class="tgme_widget_message_date" href="([^"]+)"',
             chunk
         )
 
-        if not text or not link_match:
+        if not text_match or not link_match:
             continue
 
-        link = link_match.group(1)
+        text = clean_html(text_match.group(1))
+        link = unescape(link_match.group(1))
 
-        posts.append({
-            "text": text,
-            "link": link,
-            "channel": channel
-        })
+        if relevant(text):
+            posts.append((text, link, f"Telegram @{channel}"))
 
     return posts
 
-def relevant(text):
-    text = text.lower()
+def site_posts(name, url):
+    html = get_page(url)
+    posts = []
+    seen = set()
 
-    has_waiter = any(word in text for word in KEYWORDS)
-    has_event = any(word in text for word in EVENT_WORDS)
+    for match in re.finditer(
+        r'<a\b[^>]*href="([^"]+)"[^>]*>(.*?)</a>',
+        html,
+        re.S
+    ):
+        link, raw_text = match.groups()
+        text = clean_html(raw_text)
 
-    return has_waiter or has_event
+        if not relevant(text) or len(text) < 5:
+            continue
+
+        if link.startswith("/"):
+            from urllib.parse import urlparse
+            base = urlparse(url)
+            link = f"{base.scheme}://{base.netloc}{link}"
+
+        if not link.startswith("http") or link in seen:
+            continue
+
+        seen.add(link)
+        posts.append((text, link, name))
+
+    return posts[:10]
 
 def send_message(text):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-
     data = json.dumps({
         "chat_id": CHAT_ID,
-        "text": text
+        "text": text[:4000]
     }).encode("utf-8")
 
     request = urllib.request.Request(
@@ -130,7 +119,7 @@ def send_message(text):
         result = json.loads(response.read())
 
     if not result.get("ok"):
-        raise RuntimeError("Помилка надсилання Telegram")
+        raise RuntimeError("Telegram не прийняв повідомлення")
 
 def main():
     if not BOT_TOKEN or not CHAT_ID:
@@ -140,34 +129,32 @@ def main():
 
     for channel in CHANNELS:
         try:
-            posts = get_posts(channel)
-
+            posts = telegram_posts(channel)
             for post in posts:
-                if relevant(post["text"]):
-                    found[post["link"]] = post
-
+                found[post[1]] = post
+            print(f"Telegram @{channel}: знайдено {len(posts)}")
         except Exception as error:
-            print(f"Помилка каналу {channel}: {error}")
+            print(f"Помилка Telegram @{channel}: {error}")
+
+    for name, url in SITES.items():
+        try:
+            posts = site_posts(name, url)
+            for post in posts:
+                found[post[1]] = post
+            print(f"{name}: знайдено {len(posts)}")
+        except Exception as error:
+            print(f"Помилка {name}: {error}")
 
     if not found:
-        send_message(
-            "🔎 Перевірив відкриті Telegram-канали. "
-            "Відповідних оголошень поки не знайшов."
-        )
+        send_message("🔎 Нових відповідних оголошень не вдалося знайти.")
         return
 
-    send_message(
-        f"🍽️ Знайдено оголошень: {len(found)}"
-    )
+    send_message(f"🍽️ Знайдено оголошень: {len(found)}")
 
-    for post in list(found.values())[:15]:
-        message = (
-            f"🍽️ Оголошення з @{post['channel']}\n\n"
-            f"{post['text'][:2500]}\n\n"
-            f"🔗 {post['link']}"
+    for text, link, source in list(found.values())[:25]:
+        send_message(
+            f"🍽️ {source}\n\n{text[:2500]}\n\n🔗 {link}"
         )
-
-        send_message(message)
 
 if __name__ == "__main__":
     main()
