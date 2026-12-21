@@ -10,25 +10,44 @@ from email.utils import parsedate_to_datetime
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 CHAT_IDS = [x for x in [os.getenv("CHAT_ID"), "538589412"] if x]
 
-# Канали, які мають публічну історію постів і підходять для вакансій Львова.
+# Публічні канали, орієнтовані саме на вакансії Львова.
 CHANNELS = [
-    "waiters_lviv",       # офіціанти, бармени, бариста
-    "lvivjob",            # загальні вакансії
-    "jobslviv",           # робота Львів, HoReCa та івенти
-    "yerobotalv",         # робота Львів
-    "vakansii_lviv_ua",   # актуальні вакансії Львова
-    "robota_lviv_tut",    # вакансії та підробіток
+    "waiters_lviv",
+    "lvivjob",
+    "jobslviv",
 ]
 
-KEYWORDS = [
+WAITER_KEYWORDS = [
     "офіціант", "официант", "офіціантка", "официантка",
-    "ранер", "помічник офіціанта", "бармен", "бариста",
-    "waiter", "waitress", "freelance", "фриланс", "фріланс",
-    "підробіток", "разова зміна", "підміна", "на зміну",
-    "банкет", "бенкет", "весілля", "весіль", "корпоратив",
-    "фуршет", "кейтеринг", "івент", "event", "конференц",
-    "промоутер", "хостес", "кухар", "помічник кухаря",
-    "кур'єр", "курьер", "різнороб", "разова робота",
+    "офіціантом", "официантом", "офіціантів", "официантов",
+    "офіціантки", "официантки", "waiter", "waitress",
+    "waiters", "waitresses",
+]
+
+# Тип підробітку: слова події враховуються лише разом із посадою офіціанта.
+GIG_KEYWORDS = [
+    "підробіт", "разова зміна", "разові зміни", "підміна",
+    "на зміну", "погодинно", "на день", "на один день",
+    "кейтеринг", "кейтереринг", "кейтерінг", "catering",
+    "виїзне обслуговування", "виїзний банкет",
+    "обслуговування заходу", "банкет", "банкети",
+    "бенкет", "бенкети", "весілля", "весільн", "свадьб",
+    "день народження", "дні народження", "дня народження",
+    "корпоратив", "фуршет", "кава-брейк", "конференція",
+    "конференції", "обслуговування подій", "івент", "event",
+    "на виїзд", "на выезд",
+]
+
+# Явно відкидаємо оголошення з іншими містами, якщо вони названі в тексті.
+OTHER_CITIES = [
+    "київ", "киев", "kyiv", "одеса", "одесса", "odesa",
+    "харків", "харьков", "kharkiv", "дніпро", "днепр",
+    "dнийпро", "запоріжжя", "запорожье", "ужгород",
+    "івано-франківськ", "ивано-франковск", "тернопіль",
+    "тернополь", "рівне", "ровно", "луцьк", "луцк",
+    "чернівці", "черновцы", "вінниця", "винница",
+    "полтава", "черкаси", "черкассы", "житомир",
+    "миколаїв", "николаев", "херсон", "сумі", "сумы",
 ]
 
 STATE_FILE = ".job_state.json"
@@ -49,17 +68,16 @@ def load_state():
 
 
 def save_state(state):
-    data = {
-        "ids": list(state["ids"])[-MAX_SEEN:],
-        "hashes": list(state["hashes"])[-MAX_SEEN:],
-    }
     with open(STATE_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False)
+        json.dump({
+            "ids": list(state["ids"])[-MAX_SEEN:],
+            "hashes": list(state["hashes"])[-MAX_SEEN:],
+        }, f, ensure_ascii=False)
 
 
 def get_page(url):
     request = urllib.request.Request(
-        url, headers={"User-Agent": "Mozilla/5.0 (compatible; LvivJobBot/1.0)"}
+        url, headers={"User-Agent": "Mozilla/5.0 (compatible; LvivWaiterBot/1.0)"}
     )
     with urllib.request.urlopen(request, timeout=30) as response:
         return response.read().decode("utf-8", errors="ignore")
@@ -72,17 +90,14 @@ def clean_html(value):
 
 
 def parse_post_date(chunk):
-    # Telegram додає ISO-дату в атрибут datetime елемента <time>.
     match = re.search(r'<time[^>]+datetime=["\']([^"\']+)["\']', chunk, re.I)
     if match:
-        raw = match.group(1)
         try:
-            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            dt = datetime.fromisoformat(match.group(1).replace("Z", "+00:00"))
             return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
         except ValueError:
             pass
 
-    # Резервний варіант для форматів із RFC 2822.
     match = re.search(r'<time[^>]+title=["\']([^"\']+)["\']', chunk, re.I)
     if match:
         try:
@@ -95,10 +110,22 @@ def parse_post_date(chunk):
 
 def relevant(text):
     low = text.lower()
-    return any(word in low for word in KEYWORDS) and (
-        "львів" in low or "львов" in low or "lviv" in low
-        or any(word in low for word in ["офіціант", "официант", "бармен", "бариста", "банкет", "бенкет", "весіл", "фуршет", "кейтеринг", "івент", "фриланс", "фріланс"])
-    )
+    has_waiter_role = any(word in low for word in WAITER_KEYWORDS)
+    if not has_waiter_role:
+        return False
+
+    # Канали в списку мають львівську тематику. Якщо автор явно вказав інше місто,
+    # вакансію відкидаємо, щоб не надсилати роботу поза Львовом.
+    if any(city in low for city in OTHER_CITIES):
+        return False
+
+    return True
+
+
+def gig_type(text):
+    low = text.lower()
+    matches = [word for word in GIG_KEYWORDS if word in low]
+    return ", ".join(matches[:4]) if matches else "зміна офіціанта"
 
 
 def fingerprint(text):
@@ -125,7 +152,6 @@ def telegram_posts(channel, now):
             continue
 
         posted_at = parse_post_date(chunk)
-        # Якщо дата відсутня, не ризикуємо надсилати застарілу вакансію.
         if posted_at is None or now - posted_at > MAX_AGE or posted_at > now + timedelta(minutes=5):
             continue
 
@@ -142,6 +168,7 @@ def telegram_posts(channel, now):
             "posted_at": posted_at.isoformat(),
             "id": f"{channel}:{message_id}",
             "hash": fingerprint(text),
+            "gig_type": gig_type(text),
         })
     return posts
 
@@ -151,7 +178,8 @@ def send_message(text):
     delivered = False
     for chat_id in CHAT_IDS:
         data = json.dumps({
-            "chat_id": chat_id, "text": text[:4000],
+            "chat_id": chat_id,
+            "text": text[:4000],
             "disable_web_page_preview": True,
         }).encode("utf-8")
         request = urllib.request.Request(
@@ -179,22 +207,22 @@ def main():
             posts = telegram_posts(channel, now)
             for post in posts:
                 if post["id"] not in state["ids"] and post["hash"] not in state["hashes"]:
-                    # Текстовий fingerprint прибирає копії вакансій з різних каналів.
                     found.setdefault(post["hash"], post)
-            print(f"Telegram @{channel}: свіжих релевантних постів {len(posts)}")
+            print(f"Telegram @{channel}: свіжих вакансій офіціанта {len(posts)}")
         except Exception as error:
             print(f"Помилка Telegram @{channel}: {error}")
 
     jobs = sorted(found.values(), key=lambda x: x["posted_at"], reverse=True)
     if not jobs:
-        print("Нових вакансій за останні 24 години немає.")
+        print("Нових вакансій офіціанта у Львові за останні 24 години немає.")
         return
 
     sent = 0
     for job in jobs[:25]:
         message = (
-            "🆕 СВІЖА ВАКАНСІЯ (до 24 годин)\n\n"
-            f"📌 {job['text'][:2800]}\n\n"
+            "🆕 ПІДРОБІТОК ОФІЦІАНТОМ У ЛЬВОВІ (до 24 годин)\n\n"
+            f"📌 {job['text'][:2600]}\n\n"
+            f"🏷 Формат: {job['gig_type']}\n"
             f"🕒 Опубліковано: {job['posted_at']} UTC\n"
             f"📣 Джерело: {job['source']}\n"
             f"🔗 {job['link']}"
@@ -205,7 +233,7 @@ def main():
             sent += 1
 
     save_state(state)
-    print(f"Надіслано нових унікальних вакансій: {sent}")
+    print(f"Надіслано нових унікальних вакансій офіціанта у Львові: {sent}")
 
 
 if __name__ == "__main__":
