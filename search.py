@@ -1,11 +1,17 @@
+
 import os
 import re
 import json
 import urllib.request
+from urllib.parse import urljoin
 from html import unescape
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
-CHAT_ID = os.getenv("CHAT_ID")
+
+CHAT_IDS = [
+    os.getenv("CHAT_ID"),
+    "538589412",
+]
 
 CHANNELS = [
     "waiters_lviv",
@@ -28,6 +34,7 @@ KEYWORDS = [
     "підміна офіціанта", "офіціант на захід",
 ]
 
+
 def get_page(url):
     request = urllib.request.Request(
         url,
@@ -36,19 +43,25 @@ def get_page(url):
     with urllib.request.urlopen(request, timeout=30) as response:
         return response.read().decode("utf-8", errors="ignore")
 
+
 def clean_html(html):
     html = re.sub(r"<script.*?</script>", " ", html, flags=re.S)
     html = re.sub(r"<style.*?</style>", " ", html, flags=re.S)
     html = re.sub(r"<[^>]+>", " ", html)
     return " ".join(unescape(html).split())
 
+
 def relevant(text):
     text = text.lower()
     return any(word in text for word in KEYWORDS)
 
+
 def telegram_posts(channel):
     html = get_page(f"https://t.me/s/{channel}")
-    chunks = re.split(r'<div class="tgme_widget_message_wrap', html)
+    chunks = re.split(
+        r'<div class="tgme_widget_message_wrap',
+        html
+    )
     posts = []
 
     for chunk in chunks[1:]:
@@ -73,6 +86,7 @@ def telegram_posts(channel):
 
     return posts
 
+
 def site_posts(name, url):
     html = get_page(url)
     posts = []
@@ -89,10 +103,7 @@ def site_posts(name, url):
         if not relevant(text) or len(text) < 5:
             continue
 
-        if link.startswith("/"):
-            from urllib.parse import urlparse
-            base = urlparse(url)
-            link = f"{base.scheme}://{base.netloc}{link}"
+        link = urljoin(url, unescape(link))
 
         if not link.startswith("http") or link in seen:
             continue
@@ -102,27 +113,38 @@ def site_posts(name, url):
 
     return posts[:10]
 
+
 def send_message(text):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    data = json.dumps({
-        "chat_id": CHAT_ID,
-        "text": text[:4000]
-    }).encode("utf-8")
 
-    request = urllib.request.Request(
-        url,
-        data=data,
-        headers={"Content-Type": "application/json"}
-    )
+    for chat_id in CHAT_IDS:
+        if not chat_id:
+            continue
 
-    with urllib.request.urlopen(request, timeout=30) as response:
-        result = json.loads(response.read())
+        data = json.dumps({
+            "chat_id": chat_id,
+            "text": text[:4000]
+        }).encode("utf-8")
 
-    if not result.get("ok"):
-        raise RuntimeError("Telegram не прийняв повідомлення")
+        request = urllib.request.Request(
+            url,
+            data=data,
+            headers={"Content-Type": "application/json"}
+        )
+
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                result = json.loads(response.read())
+
+            if not result.get("ok"):
+                print(f"Telegram помилка для ID {chat_id}")
+
+        except Exception as error:
+            print(f"Не вдалося надіслати для ID {chat_id}: {error}")
+
 
 def main():
-    if not BOT_TOKEN or not CHAT_ID:
+    if not BOT_TOKEN or not any(CHAT_IDS):
         raise RuntimeError("Не налаштовано BOT_TOKEN або CHAT_ID")
 
     found = {}
@@ -130,23 +152,31 @@ def main():
     for channel in CHANNELS:
         try:
             posts = telegram_posts(channel)
+
             for post in posts:
                 found[post[1]] = post
+
             print(f"Telegram @{channel}: знайдено {len(posts)}")
+
         except Exception as error:
             print(f"Помилка Telegram @{channel}: {error}")
 
     for name, url in SITES.items():
         try:
             posts = site_posts(name, url)
+
             for post in posts:
                 found[post[1]] = post
+
             print(f"{name}: знайдено {len(posts)}")
+
         except Exception as error:
             print(f"Помилка {name}: {error}")
 
     if not found:
-        send_message("🔎 Нових відповідних оголошень не вдалося знайти.")
+        send_message(
+            "🔎 Відповідних оголошень поки не знайдено."
+        )
         return
 
     send_message(f"🍽️ Знайдено оголошень: {len(found)}")
@@ -155,6 +185,7 @@ def main():
         send_message(
             f"🍽️ {source}\n\n{text[:2500]}\n\n🔗 {link}"
         )
+
 
 if __name__ == "__main__":
     main()
