@@ -156,6 +156,11 @@ def relevant(text):
     if any(city in low for city in OTHER_CITIES):
         return False
 
+    # Event jobs (weddings, banquets, birthdays) are accepted as freelance
+    # even when the word "підробіток" is absent from the announcement.
+    if not any(word in low for word in GIG_KEYWORDS):
+        return False
+
     return True
 
 
@@ -173,10 +178,29 @@ def gig_type(text):
     return ", ".join(matches[:4]) if matches else "разова зміна"
 
 
+def normalized_text(text):
+    value = (text or "").lower()
+    value = re.sub(r"https?://\\S+|t\\.me/\\S+", " ", value)
+    value = re.sub(r"@\\w+", " ", value)
+    value = re.sub(r"\\+?\\d[\\d\\s()\\-]{7,}\\d", " ", value)
+    value = re.sub(r"[^0-9a-zа-яіїєґ]+", " ", value)
+    return " ".join(value.split())
+
+
+def similar_post(left, right):
+    a, b = normalized_text(left), normalized_text(right)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    ratio = SequenceMatcher(None, a, b).ratio()
+    a_words, b_words = set(a.split()), set(b.split())
+    overlap = len(a_words & b_words) / max(1, len(a_words | b_words))
+    return ratio >= 0.90 or overlap >= 0.88
+
+
 def fingerprint(text):
-    normalized = re.sub(r"[^0-9a-zа-яіїєґ]+", " ", text.lower())
-    normalized = " ".join(normalized.split())
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    return hashlib.sha256(normalized_text(text).encode("utf-8")).hexdigest()
 
 
 def telegram_posts(channel, now):
