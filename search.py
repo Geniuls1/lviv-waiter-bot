@@ -398,7 +398,7 @@ def main():
             "🆕 ВАКАНСІЯ / ЗМІНА ОФІЦІАНТА У ЛЬВОВІ\n\n"
             f"📌 {job['text'][:2600]}\n\n"
             f"🏷 Формат: {job['gig_type']}\n"
-            f"🕒 Опубліковано: {job['posted_at']} UTC\n"
+            f"🕒 {(('Опубліковано: ' + job['posted_at'] + ' UTC') if job['source'].startswith('@') else 'Знайдено під час останньої перевірки')}\n"
             f"📣 Джерело: {job['source']}\n"
             f"🔗 {job['link']}"
         )
