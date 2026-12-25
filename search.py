@@ -180,7 +180,7 @@ def gig_type(text):
 
 def normalized_text(text):
     value = (text or "").lower()
-    value = re.sub(r"https?://\S+|t\\.me/\S+", " ", value)
+    value = re.sub(r"https?://\S+|t\.me/\S+", " ", value)
     value = re.sub(r"@\w+", " ", value)
     value = re.sub(r"\\+?\d[\d\\s()\\-]{7,}\d", " ", value)
     value = re.sub(r"[^0-9a-zа-яіїєґ]+", " ", value)
