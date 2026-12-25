@@ -17,9 +17,10 @@ CHANNELS = [
     "waiters_lviv",
     "lvivjob",
     "jobslviv",
-    "Workday_Lviv",
     "robota_lviv_ua",
-    "rob0ta_Lviv",
+    "lviv_beejob",
+    "your_work_lviv",
+    "vakansii_lviv_ua",
 ]
 
 # Шукаймо легкі зміни у сфері обслуговування: офіціант — пріоритет,
