@@ -108,15 +108,21 @@ def parse_post_date(chunk):
     return None
 
 
+def contains_city_name(text, city):
+    # Межі слів не дають відкидати пост через випадковий збіг усередині іншого слова.
+    pattern = rf"(?<![0-9a-zа-яіїєґ]){re.escape(city)}(?![0-9a-zа-яіїєґ])"
+    return re.search(pattern, text, re.I) is not None
+
+
 def relevant(text):
     low = text.lower()
     has_waiter_role = any(word in low for word in WAITER_KEYWORDS)
     if not has_waiter_role:
         return False
 
-    # Канали в списку мають львівську тематику. Якщо автор явно вказав інше місто,
-    # вакансію відкидаємо, щоб не надсилати роботу поза Львовом.
-    if any(city in low for city in OTHER_CITIES):
+    # Канали в списку мають львівську тематику. Інше місто відкидаємо лише
+    # коли його назву знайдено як окреме слово/фразу, а не частину іншого слова.
+    if any(contains_city_name(low, city) for city in OTHER_CITIES):
         return False
 
     return True
@@ -223,9 +229,14 @@ def main():
 
             for post in posts:
                 if not post["is_relevant"]:
+                    low_text = post["text"].lower()
+                    if not any(word in low_text for word in WAITER_KEYWORDS):
+                        reason = "не знайдено ключового слова посади офіціанта"
+                    else:
+                        reason = "у тексті вказано інше місто"
                     print(
-                        f"ВІДФІЛЬТРОВАНО @{channel}: не знайдено посадового ключового слова; "
-                        f"текст: {post['text'][:180]!r}; посилання: {post['link']}"
+                        f"ВІДФІЛЬТРОВАНО @{channel} ({reason}): "
+                        f"{post['text'][:180]!r}; посилання: {post['link']}"
                     )
                     continue
 
