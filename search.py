@@ -9,7 +9,7 @@ from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
-CHAT_IDS = list(dict.fromkeys(x for x in [os.getenv("CHAT_ID"), "538589412"] if x))
+CHAT_IDS = list(dict.fromkeys(x.strip() for x in (os.getenv("CHAT_IDS") or os.getenv("CHAT_ID", "")).split(",") if x.strip()))
 
 # Публічні Telegram-джерела Львова: тематичний канал, загальні канали
 # вакансій та відкриті групи/чати. Частина груп може не віддавати preview
@@ -101,7 +101,7 @@ def get_page(url):
     request = urllib.request.Request(
         url, headers={"User-Agent": "Mozilla/5.0 (compatible; LvivWaiterBot/1.0)"}
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
+    with urllib.request.urlopen(request, timeout=15) as response:
         return response.read().decode("utf-8", errors="ignore")
 
 
@@ -233,7 +233,11 @@ def web_job_posts(source, page_url, now):
             continue
 
         start = match.start()
-        next_start = anchors[index + 1].start() if index + 1 < len(anchors) else min(len(html), start + 12000)
+        if source == "Work.ua":
+            next_heading = re.search(r"<h[23]\\b", html[match.end():], re.I)
+            next_start = match.end() + next_heading.start() if next_heading else min(len(html), start + 12000)
+        else:
+            next_start = min(len(html), match.end() + 12000)
         segment_html = html[start:next_start]
         card_text = clean_html(segment_html)
         if len(card_text) < 8 or not recent_web_post(card_text):
