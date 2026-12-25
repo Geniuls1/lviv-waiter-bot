@@ -46,6 +46,25 @@ WAITER_KEYWORDS = [
     "ранер", "раннер", "runner", "працівник залу",
 ]
 
+# Додаткові прийнятні підробітки. Не включати важку фізичну працю.
+HOSTESS_KEYWORDS = ["хостес", "hostess", "адміністратор залу", "зустріч гостей"]
+DISHWASHER_KEYWORDS = ["мийник посуду", "мийниця посуду", "миття посуду",
+                       "посудомийник", "посудомийниця", "посудомийка",
+                       "мойщик посуды", "мойщица посуды", "dishwasher"]
+AUXILIARY_KEYWORDS = HOSTESS_KEYWORDS + DISHWASHER_KEYWORDS
+HEAVY_WORK_KEYWORDS = ["вантажник", "вантаження", "розвантаження", "будівельник",
+                       "різноробочий", "важка фізична праця", "перенесення меблів"]
+
+EVENT_KEYWORDS = [
+    "банкет", "банкети", "бенкет", "бенкети", "весілля", "весільн", "свадьб",
+    "день народження", "дні народження", "дня народження", "кейтеринг",
+    "кейтереринг", "кейтерінг", "catering", "корпоратив", "фуршет",
+    "кава-брейк", "конференція", "конференції", "обслуговування заходу",
+    "обслуговування подій", "івент", "event", "виїзне обслуговування",
+    "виїзний банкет",
+]
+
+
 # Тип підробітку: слова події враховуються лише разом із посадою офіціанта.
 GIG_KEYWORDS = [
     "підробіт", "разова зміна", "разові зміни", "підміна",
@@ -139,24 +158,49 @@ def contains_city_name(text, city):
 def relevant(text):
     low = text.lower()
     has_waiter_role = any(word in low for word in WAITER_KEYWORDS)
-    if not has_waiter_role:
+    has_auxiliary_role = any(word in low for word in AUXILIARY_KEYWORDS)
+    if not (has_waiter_role or has_auxiliary_role):
+        return False
+
+    # Не підсовувати важку фізичну роботу як альтернативу для хостес/миття посуду.
+    if has_auxiliary_role and any(word in low for word in HEAVY_WORK_KEYWORDS):
         return False
 
     # Канали в списку мають львівську тематику. Інше місто відкидаємо лише
     # коли його назву знайдено як окреме слово/фразу, а не частину іншого слова.
     mentions_other_city = any(contains_city_name(low, city) for city in OTHER_CITIES)
     mentions_lviv = any(marker in low for marker in ("львів", "львов", "lviv"))
-    # Не відкидаємо львівську вакансію лише тому, що в описі згадане інше місто.
     if mentions_other_city and not mentions_lviv:
         return False
-
     return True
+
+
+def job_category(text):
+    low = text.lower()
+    if any(word in low for word in WAITER_KEYWORDS):
+        if any(word in low for word in EVENT_KEYWORDS) or any(word in low for word in GIG_KEYWORDS):
+            return "підробіток / захід / разова зміна офіціанта", 0
+        return "постійна або звичайна робота офіціанта", 3
+    if any(word in low for word in HOSTESS_KEYWORDS):
+        return "хостес", 1
+    if any(word in low for word in DISHWASHER_KEYWORDS):
+        return "миття посуду", 2
+    return "інший підробіток", 2
 
 
 def gig_type(text):
     low = text.lower()
+    category, _ = job_category(text)
     matches = [word for word in GIG_KEYWORDS if word in low]
-    return ", ".join(matches[:4]) if matches else "зміна офіціанта"
+    if category == "хостес":
+        return "хостес / підробіток"
+    if category == "миття посуду":
+        return "миття посуду / підробіток"
+    return ", ".join(matches[:4]) if matches else category
+
+
+def priority_rank(post):
+    return job_category(post.get("text", ""))[1]
 
 
 def fingerprint(text):
@@ -317,8 +361,8 @@ def main():
             for post in posts:
                 if not post["is_relevant"]:
                     low_text = post["text"].lower()
-                    if not any(word in low_text for word in WAITER_KEYWORDS):
-                        reason = "не знайдено ключового слова посади офіціанта"
+                    if not any(word in low_text for word in WAITER_KEYWORDS + AUXILIARY_KEYWORDS):
+                        reason = "не знайдено ключового слова прийнятної посади"
                     else:
                         reason = "у тексті вказано інше місто"
                     print(
@@ -377,7 +421,11 @@ def main():
     if successful_sources == 0:
         raise RuntimeError("Не вдалося прочитати жодне джерело; перевірте помилки вище.")
 
-    jobs = sorted(found.values(), key=lambda x: x["posted_at"], reverse=True)
+    jobs = sorted(
+        found.values(),
+        key=lambda x: (priority_rank(x), x["posted_at"]),
+        reverse=False,
+    )
     print(
         f"ПІДСУМОК ПОШУКУ: джерел прочитано {successful_sources}/{total_sources} "
         f"(Telegram {successful_channels}/{len(CHANNELS)}, сайти {successful_web_sources}/{len(WEB_SOURCES)}); "
@@ -395,9 +443,9 @@ def main():
     sent = 0
     for job in jobs[:25]:
         message = (
-            "🆕 ВАКАНСІЯ / ЗМІНА ОФІЦІАНТА У ЛЬВОВІ\n\n"
+            "🆕 ПІДРОБІТОК / РОБОТА У ЛЬВОВІ\n\n"
             f"📌 {job['text'][:2600]}\n\n"
-            f"🏷 Формат: {job['gig_type']}\n"
+            f"🏷 Категорія: {job['gig_type']}\n"
             f"🕒 {(('Опубліковано: ' + job['posted_at'] + ' UTC') if job['source'].startswith('@') else 'Знайдено під час останньої перевірки')}\n"
             f"📣 Джерело: {job['source']}\n"
             f"🔗 {job['link']}"
