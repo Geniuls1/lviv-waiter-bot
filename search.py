@@ -10,18 +10,40 @@ from email.utils import parsedate_to_datetime
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 CHAT_IDS = [x for x in [os.getenv("CHAT_ID"), "538589412"] if x]
 
-# Публічні канали, орієнтовані саме на вакансії Львова.
+# Канали з вакансіями, підробітками та роботою у Львові.
+# Недоступний або приватний канал просто дасть помилку в логах, пошук інших триватиме.
 CHANNELS = [
     "waiters_lviv",
     "lvivjob",
     "jobslviv",
+    "Workday_Lviv",
+    "robota_lviv_ua",
+    "rob0ta_Lviv",
 ]
 
-WAITER_KEYWORDS = [
-    "офіціант", "официант", "офіціантка", "официантка",
-    "офіціантом", "официантом", "офіціантів", "официантов",
-    "офіціантки", "официантки", "waiter", "waitress",
-    "waiters", "waitresses",
+# Шукаймо легкі зміни у сфері обслуговування: офіціант — пріоритет,
+# також посудомийка та суміжні неважкі ролі на подіях.
+ROLE_GROUPS = {
+    "Офіціант": [
+        "офіціант", "официант", "офіціантка", "официантка",
+        "офіціантом", "официантом", "waiter", "waitress",
+    ],
+    "Посудомийка": [
+        "посудомий", "посудомой", "мийник посуду", "мойщик посуды",
+        "dishwasher",
+    ],
+    "Легкий персонал заходів": [
+        "ранер", "раннер", "runner", "хостес", "hostess",
+        "помічник офіціанта", "помощник официанта",
+        "персонал на банкет", "персонал на захід", "персонал на мероприятие",
+        "працівник залу", "помічник у зал", "помощник в зал",
+    ],
+}
+
+HEAVY_WORK_EXCLUSIONS = [
+    "вантажник", "грузчик", "різноробоч", "разнорабоч",
+    "будівельник", "строитель", "демонтаж", "складська робота",
+    "складской работник", "важка фізична робота", "тяжелый физический труд",
 ]
 
 # Тип підробітку: слова події враховуються лише разом із посадою офіціанта.
@@ -110,8 +132,17 @@ def parse_post_date(chunk):
 
 def relevant(text):
     low = text.lower()
-    has_waiter_role = any(word in low for word in WAITER_KEYWORDS)
-    if not has_waiter_role:
+    has_target_role = any(
+        word in low
+        for words in ROLE_GROUPS.values()
+        for word in words
+    )
+    if not has_target_role:
+        return False
+
+    # Не надсилаємо важку фізичну роботу, навіть якщо в тексті є слово
+    # "офіціант" або "підробіток".
+    if any(word in low for word in HEAVY_WORK_EXCLUSIONS):
         return False
 
     # Канали в списку мають львівську тематику. Якщо автор явно вказав інше місто,
@@ -122,10 +153,18 @@ def relevant(text):
     return True
 
 
+def role_type(text):
+    low = text.lower()
+    for label, words in ROLE_GROUPS.items():
+        if any(word in low for word in words):
+            return label
+    return "Персонал заходу"
+
+
 def gig_type(text):
     low = text.lower()
     matches = [word for word in GIG_KEYWORDS if word in low]
-    return ", ".join(matches[:4]) if matches else "зміна офіціанта"
+    return ", ".join(matches[:4]) if matches else "разова зміна"
 
 
 def fingerprint(text):
@@ -169,6 +208,7 @@ def telegram_posts(channel, now):
             "id": f"{channel}:{message_id}",
             "hash": fingerprint(text),
             "gig_type": gig_type(text),
+            "role_type": role_type(text),
         })
     return posts
 
@@ -220,8 +260,9 @@ def main():
     sent = 0
     for job in jobs[:25]:
         message = (
-            "🆕 ПІДРОБІТОК ОФІЦІАНТОМ У ЛЬВОВІ (до 24 годин)\n\n"
+            "🆕 ПІДРОБІТОК У ЛЬВОВІ (до 24 годин)\n\n"
             f"📌 {job['text'][:2600]}\n\n"
+            f"👩‍🍳 Тип роботи: {job['role_type']}\n"
             f"🏷 Формат: {job['gig_type']}\n"
             f"🕒 Опубліковано: {job['posted_at']} UTC\n"
             f"📣 Джерело: {job['source']}\n"
@@ -233,7 +274,7 @@ def main():
             sent += 1
 
     save_state(state)
-    print(f"Надіслано нових унікальних вакансій офіціанта у Львові: {sent}")
+    print(f"Надіслано нових унікальних підробітків у Львові: {sent}")
 
 
 if __name__ == "__main__":
