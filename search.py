@@ -8,7 +8,7 @@ from html import unescape
 from email.utils import parsedate_to_datetime
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
-CHAT_IDS = [x for x in [os.getenv("CHAT_ID"), "538589412"] if x]
+CHAT_IDS = list(dict.fromkeys(x for x in [os.getenv("CHAT_ID"), "538589412"] if x))
 
 # Публічні канали, орієнтовані саме на вакансії Львова.
 CHANNELS = [
@@ -156,9 +156,7 @@ def telegram_posts(channel, now):
             continue
 
         text = clean_html(text_match.group(1))
-        if not relevant(text):
-            continue
-
+        is_relevant = relevant(text)
         link = unescape(link_match.group(1))
         message_id = link.rstrip("/").split("/")[-1]
         posts.append({
@@ -169,6 +167,7 @@ def telegram_posts(channel, now):
             "id": f"{channel}:{message_id}",
             "hash": fingerprint(text),
             "gig_type": gig_type(text),
+            "is_relevant": is_relevant,
         })
     return posts
 
@@ -188,9 +187,13 @@ def send_message(text):
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
                 result = json.loads(response.read())
-            delivered = delivered or bool(result.get("ok"))
+            if result.get("ok"):
+                delivered = True
+                print("Telegram: повідомлення успішно прийняте до доставки одному з чатів.")
+            else:
+                print(f"Telegram повернув помилку надсилання: {result}")
         except Exception as error:
-            print(f"Не вдалося надіслати для ID {chat_id}: {error}")
+            print(f"Не вдалося надіслати повідомлення в один із чатів: {error}")
     return delivered
 
 
@@ -201,20 +204,68 @@ def main():
     now = datetime.now(timezone.utc)
     state = load_state()
     found = {}
+    successful_channels = 0
+    channel_errors = 0
+    relevant_total = 0
+    duplicate_ids = 0
+    duplicate_hashes = 0
 
     for channel in CHANNELS:
         try:
             posts = telegram_posts(channel, now)
+            successful_channels += 1
+            relevant_posts = [post for post in posts if post["is_relevant"]]
+            relevant_total += len(relevant_posts)
+            print(
+                f"ДІАГНОСТИКА @{channel}: у вікні 24 год — {len(posts)} постів; "
+                f"підходять за ключовими словами — {len(relevant_posts)}."
+            )
+
             for post in posts:
-                if post["id"] not in state["ids"] and post["hash"] not in state["hashes"]:
-                    found.setdefault(post["hash"], post)
-            print(f"Telegram @{channel}: свіжих вакансій офіціанта {len(posts)}")
+                if not post["is_relevant"]:
+                    print(
+                        f"ВІДФІЛЬТРОВАНО @{channel}: не знайдено посадового ключового слова; "
+                        f"текст: {post['text'][:180]!r}; посилання: {post['link']}"
+                    )
+                    continue
+
+                if post["id"] in state["ids"]:
+                    duplicate_ids += 1
+                    reason = "ID вже є у стані"
+                elif post["hash"] in state["hashes"] or post["hash"] in found:
+                    duplicate_hashes += 1
+                    reason = "текст уже надсилався або повторюється в іншому каналі"
+                else:
+                    found[post["hash"]] = post
+                    print(
+                        f"НОВИЙ КАНДИДАТ @{channel}: {post['text'][:220]!r}; "
+                        f"дата: {post['posted_at']}; посилання: {post['link']}"
+                    )
+                    continue
+
+                print(
+                    f"ДУБЛЬ @{channel} ({reason}): {post['text'][:180]!r}; "
+                    f"посилання: {post['link']}"
+                )
         except Exception as error:
-            print(f"Помилка Telegram @{channel}: {error}")
+            channel_errors += 1
+            print(f"ПОМИЛКА ЧИТАННЯ @{channel}: {type(error).__name__}: {error}")
+
+    if successful_channels == 0:
+        raise RuntimeError("Не вдалося прочитати жоден Telegram-канал; перевірте помилки вище.")
 
     jobs = sorted(found.values(), key=lambda x: x["posted_at"], reverse=True)
+    print(
+        f"ПІДСУМОК ПОШУКУ: каналів прочитано {successful_channels}/{len(CHANNELS)}; "
+        f"помилок {channel_errors}; релевантних постів {relevant_total}; "
+        f"нових кандидатів {len(jobs)}; дублів за ID {duplicate_ids}; "
+        f"дублів за текстом {duplicate_hashes}."
+    )
     if not jobs:
-        print("Нових вакансій офіціанта у Львові за останні 24 години немає.")
+        print(
+            "Нічого не надіслано: нових унікальних вакансій під фільтри немає. "
+            "Дивіться рядки ДУБЛЬ та ВІДФІЛЬТРОВАНО вище."
+        )
         return
 
     sent = 0
@@ -233,7 +284,10 @@ def main():
             sent += 1
 
     save_state(state)
-    print(f"Надіслано нових унікальних вакансій офіціанта у Львові: {sent}")
+    print(
+        f"ФІНАЛ: успішно надіслано {sent} із {len(jobs[:25])} вакансій. "
+        f"Стан дедуплікації збережено."
+    )
 
 
 if __name__ == "__main__":
