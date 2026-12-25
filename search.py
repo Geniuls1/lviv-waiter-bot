@@ -234,7 +234,7 @@ def web_job_posts(source, page_url, now):
 
         start = match.start()
         if source == "Work.ua":
-            next_heading = re.search(r"<h[23]\\b", html[match.end():], re.I)
+            next_heading = re.search(r"<h[23]\b", html[match.end():], re.I)
             next_start = match.end() + next_heading.start() if next_heading else min(len(html), start + 12000)
         else:
             next_start = min(len(html), match.end() + 12000)
