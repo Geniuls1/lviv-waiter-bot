@@ -237,8 +237,9 @@ def web_job_posts(source, page_url, now):
             next_heading = re.search(r"<h[23]\b", html[match.end():], re.I)
             next_start = match.end() + next_heading.start() if next_heading else min(len(html), start + 12000)
         else:
-            next_start = min(len(html), match.end() + 12000)
-        segment_html = html[start:next_start]
+            segment_html = anchor_html
+        if source == "Work.ua":
+            segment_html = html[start:next_start]
         card_text = clean_html(segment_html)
         if len(card_text) < 8 or not recent_web_post(card_text):
             continue
