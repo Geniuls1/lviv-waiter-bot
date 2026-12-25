@@ -10,11 +10,22 @@ from email.utils import parsedate_to_datetime
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 CHAT_IDS = list(dict.fromkeys(x for x in [os.getenv("CHAT_ID"), "538589412"] if x))
 
-# Публічні канали, орієнтовані саме на вакансії Львова.
+# Публічні Telegram-джерела Львова: тематичний канал, загальні канали
+# вакансій та відкриті групи/чати. Частина груп може не віддавати preview
+# через t.me/s; такі джерела будуть явно позначені в логах як недоступні.
 CHANNELS = [
-    "waiters_lviv",
-    "lvivjob",
-    "jobslviv",
+    "waiters_lviv",          # вакансії офіціантів / барменів / бариста
+    "lvivjob",               # Робота Львів | Вакансії
+    "jobslviv",              # Робота Львів (великі вакансійні канали)
+    "yerobotalv",            # Є робота! | Львів
+    "rabota_lvovq",          # Робота у Львові
+    "lvov_rabota_robotaq",   # чат Львів Вакансії
+    "joblviv",               # чат Робота Львів
+    "work_job_lviv",         # Робота Львів | Західна Україна
+    "Robota_Lviv_Jobs",      # Робота Львів ⚡ Вакансії
+    "Lviv_robota",           # Робота у Львові
+    "lvivrobota_ua",         # Робота Львів
+    "lvivworkup",            # Робота Львів | Вакансії
 ]
 
 WAITER_KEYWORDS = [
