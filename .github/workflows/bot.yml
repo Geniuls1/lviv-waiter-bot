@@ -3,14 +3,19 @@ name: Lviv Waiter Bot
 'on':
   workflow_dispatch:
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "*/20 * * * *"
 
 permissions:
   contents: read
 
+concurrency:
+  group: lviv-waiter-search
+  cancel-in-progress: false
+
 jobs:
   search:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout repository
@@ -29,8 +34,12 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Validate Python syntax
+        run: python -m py_compile search.py
+
       - name: Run vacancy search
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
+          CHAT_IDS: ${{ secrets.CHAT_IDS }}
         run: python search.py
