@@ -2,13 +2,14 @@ import os
 import re
 import json
 import hashlib
+from difflib import SequenceMatcher
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from html import unescape
 from email.utils import parsedate_to_datetime
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
-CHAT_IDS = [x for x in [os.getenv("CHAT_ID"), "538589412"] if x]
+CHAT_IDS = list(dict.fromkeys(x.strip() for x in (os.getenv("CHAT_IDS") or os.getenv("CHAT_ID") or "").split(",") if x.strip()))
 
 # Канали з вакансіями, підробітками та роботою у Львові.
 # Недоступний або приватний канал просто дасть помилку в логах, пошук інших триватиме.
@@ -57,7 +58,10 @@ GIG_KEYWORDS = [
     "день народження", "дні народження", "дня народження",
     "корпоратив", "фуршет", "кава-брейк", "конференція",
     "конференції", "обслуговування подій", "івент", "event",
-    "на виїзд", "на выезд",
+    "на виїзд", "на выезд", "заміна", "замена", "підміна", "подмена",
+    "на завтра", "сьогодні", "сегодня", "терміново", "срочно",
+    "на вихідні", "на выходные", "за зміну", "за день", "щоденна оплата",
+    "оплата щодня", "на кілька днів", "на несколько дней",
 ]
 
 # Явно відкидаємо оголошення з іншими містами, якщо вони названі в тексті.
@@ -73,7 +77,7 @@ OTHER_CITIES = [
 ]
 
 STATE_FILE = ".job_state.json"
-MAX_AGE = timedelta(hours=24)
+MAX_AGE = timedelta(hours=48)
 MAX_SEEN = 12000
 
 
@@ -84,9 +88,10 @@ def load_state():
             return {
                 "ids": set(state.get("ids", [])),
                 "hashes": set(state.get("hashes", [])),
+                "samples": list(state.get("samples", [])),
             }
     except (FileNotFoundError, json.JSONDecodeError, TypeError):
-        return {"ids": set(), "hashes": set()}
+        return {"ids": set(), "hashes": set(), "samples": []}
 
 
 def save_state(state):
@@ -94,6 +99,7 @@ def save_state(state):
         json.dump({
             "ids": list(state["ids"])[-MAX_SEEN:],
             "hashes": list(state["hashes"])[-MAX_SEEN:],
+            "samples": state.get("samples", [])[-1500:],
         }, f, ensure_ascii=False)
 
 
@@ -246,7 +252,13 @@ def main():
         try:
             posts = telegram_posts(channel, now)
             for post in posts:
-                if post["id"] not in state["ids"] and post["hash"] not in state["hashes"]:
+                duplicate = (
+                    post["id"] in state["ids"]
+                    or post["hash"] in state["hashes"]
+                    or any(similar_post(post["text"], sample) for sample in state.get("samples", [])[-1500:])
+                    or any(similar_post(post["text"], old["text"]) for old in found.values())
+                )
+                if not duplicate:
                     found.setdefault(post["hash"], post)
             print(f"Telegram @{channel}: свіжих вакансій офіціанта {len(posts)}")
         except Exception as error:
@@ -271,6 +283,7 @@ def main():
         if send_message(message):
             state["ids"].add(job["id"])
             state["hashes"].add(job["hash"])
+            state.setdefault("samples", []).append(normalized_text(job["text"]))
             sent += 1
 
     save_state(state)
