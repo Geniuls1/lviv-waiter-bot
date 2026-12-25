@@ -52,6 +52,32 @@ DISHWASHER_KEYWORDS = ["мийник посуду", "мийниця посуду
                        "посудомийник", "посудомийниця", "посудомийка",
                        "мойщик посуды", "мойщица посуды", "dishwasher"]
 AUXILIARY_KEYWORDS = HOSTESS_KEYWORDS + DISHWASHER_KEYWORDS
+
+# Формулювання вакансій персоналу на подіях, де слово "офіціант"
+# може бути відсутнє. Приймаємо їх лише за явної згадки обслуговування/персоналу.
+EVENT_ROLE_KEYWORDS = [
+    "персонал на банкет", "персонал на бенкет", "персонал на весіл",
+    "персонал на кейтеринг", "персонал на фуршет",
+    "працівник на банкет", "працівники на банкет",
+    "працівник на бенкет", "працівники на бенкет",
+    "працівник на кейтеринг", "працівники на кейтеринг",
+    "працівник на фуршет", "працівники на фуршет",
+    "персонал для обслуговування", "персонал на захід",
+    "персонал на захід", "обслуговування банкетів",
+    "обслуговування бенкетів", "обслуговування весіль",
+    "обслуговування фуршетів", "обслуговування корпоративів",
+    "працівник залу на захід", "працівники залу на захід",
+    "помічник на банкет", "помічниця на банкет",
+    "помічник на кейтеринг", "помічниця на кейтеринг",
+]
+FLEXIBLE_SHIFT_KEYWORDS = [
+    "підробіт", "разова зміна", "разові зміни", "підміна",
+    "на одну зміну", "на одну смену", "на вихідні", "на выходные",
+    "субота", "неділя", "вечірня зміна", "на кілька годин",
+    "погодинна оплата", "погодинно", "терміново потріб",
+    "терміново требуется", "додаткова зміна", "на день",
+    "на один день", "на свята", "тимчасова робота",
+]
 HEAVY_WORK_KEYWORDS = ["вантажник", "вантаження", "розвантаження", "будівельник",
                        "різноробочий", "важка фізична праця", "перенесення меблів"]
 
@@ -69,7 +95,10 @@ EVENT_KEYWORDS = [
 GIG_KEYWORDS = [
     "підробіт", "разова зміна", "разові зміни", "підміна",
     "на зміну", "погодинно", "на день", "на один день",
-    "кейтеринг", "кейтереринг", "кейтерінг", "catering",
+    "на вихідні", "на выходные", "субота", "неділя",
+    "вечірня зміна", "на кілька годин", "погодинна оплата",
+    "терміново потріб", "додаткова зміна", "на свята",
+    "тимчасова робота", "кейтеринг", "кейтереринг", "кейтерінг", "catering",
     "виїзне обслуговування", "виїзний банкет",
     "обслуговування заходу", "банкет", "банкети",
     "бенкет", "бенкети", "весілля", "весільн", "свадьб",
@@ -159,7 +188,8 @@ def relevant(text):
     low = text.lower()
     has_waiter_role = any(word in low for word in WAITER_KEYWORDS)
     has_auxiliary_role = any(word in low for word in AUXILIARY_KEYWORDS)
-    if not (has_waiter_role or has_auxiliary_role):
+    has_event_role = any(word in low for word in EVENT_ROLE_KEYWORDS)
+    if not (has_waiter_role or has_auxiliary_role or has_event_role):
         return False
 
     # Не підсовувати важку фізичну роботу як альтернативу для хостес/миття посуду.
@@ -177,9 +207,13 @@ def relevant(text):
 
 def job_category(text):
     low = text.lower()
-    if any(word in low for word in WAITER_KEYWORDS):
-        if any(word in low for word in EVENT_KEYWORDS) or any(word in low for word in GIG_KEYWORDS):
-            return "підробіток / захід / разова зміна офіціанта", 0
+    has_waiter_role = any(word in low for word in WAITER_KEYWORDS)
+    has_event_role = any(word in low for word in EVENT_ROLE_KEYWORDS)
+    has_event = any(word in low for word in EVENT_KEYWORDS)
+    has_flexible_shift = any(word in low for word in GIG_KEYWORDS + FLEXIBLE_SHIFT_KEYWORDS)
+    if (has_waiter_role or has_event_role) and (has_event or has_flexible_shift or has_event_role):
+        return "підробіток / захід / разова зміна", 0
+    if has_waiter_role:
         return "постійна або звичайна робота офіціанта", 3
     if any(word in low for word in HOSTESS_KEYWORDS):
         return "хостес", 1
@@ -191,7 +225,7 @@ def job_category(text):
 def gig_type(text):
     low = text.lower()
     category, _ = job_category(text)
-    matches = [word for word in GIG_KEYWORDS if word in low]
+    matches = [word for word in GIG_KEYWORDS + FLEXIBLE_SHIFT_KEYWORDS if word in low]
     if category == "хостес":
         return "хостес / підробіток"
     if category == "миття посуду":
@@ -361,8 +395,8 @@ def main():
             for post in posts:
                 if not post["is_relevant"]:
                     low_text = post["text"].lower()
-                    if not any(word in low_text for word in WAITER_KEYWORDS + AUXILIARY_KEYWORDS):
-                        reason = "не знайдено ключового слова прийнятної посади"
+                    if not any(word in low_text for word in WAITER_KEYWORDS + AUXILIARY_KEYWORDS + EVENT_ROLE_KEYWORDS):
+                        reason = "не знайдено ключового слова прийнятної посади або персоналу заходу"
                     else:
                         reason = "у тексті вказано інше місто"
                     print(
