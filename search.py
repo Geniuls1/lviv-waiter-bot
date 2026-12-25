@@ -6,6 +6,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from html import unescape
 from email.utils import parsedate_to_datetime
+from urllib.parse import urljoin
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 CHAT_IDS = list(dict.fromkeys(x for x in [os.getenv("CHAT_ID"), "538589412"] if x))
@@ -26,13 +27,23 @@ CHANNELS = [
     "Lviv_robota",           # Робота у Львові
     "lvivrobota_ua",         # Робота Львів
     "lvivworkup",            # Робота Львів | Вакансії
+    "rob0ta_Lviv",           # Робота | Вакансії | Львів
+    "LVIVCITY_robota",       # Робота | Львів
+    "robota_lviv_vacancy",   # RobotaV — Telegram + сайт
+]
+
+WEB_SOURCES = [
+    ("Work.ua", "https://www.work.ua/jobs-lviv-%D0%BE%D1%84%D0%B8%D1%86%D0%B8%D0%B0%D0%BD%D1%82/"),
+    ("Robota.ua", "https://robota.ua/ua/zapros/ofitsiant/lviv"),
+    ("RobotaV", "https://robotav.lviv.ua/vacancies/c/hrf/"),
 ]
 
 WAITER_KEYWORDS = [
     "офіціант", "официант", "офіціантка", "официантка",
     "офіціантом", "официантом", "офіціантів", "официантов",
     "офіціантки", "официантки", "waiter", "waitress",
-    "waiters", "waitresses",
+    "waiters", "waitresses", "помічник офіціанта", "помічник официанта",
+    "ранер", "раннер", "runner", "працівник залу",
 ]
 
 # Тип підробітку: слова події враховуються лише разом із посадою офіціанта.
@@ -133,7 +144,10 @@ def relevant(text):
 
     # Канали в списку мають львівську тематику. Інше місто відкидаємо лише
     # коли його назву знайдено як окреме слово/фразу, а не частину іншого слова.
-    if any(contains_city_name(low, city) for city in OTHER_CITIES):
+    mentions_other_city = any(contains_city_name(low, city) for city in OTHER_CITIES)
+    mentions_lviv = any(marker in low for marker in ("львів", "львов", "lviv"))
+    # Не відкидаємо львівську вакансію лише тому, що в описі згадане інше місто.
+    if mentions_other_city and not mentions_lviv:
         return False
 
     return True
@@ -189,6 +203,61 @@ def telegram_posts(channel, now):
     return posts
 
 
+
+def recent_web_post(text):
+    """Conservative recency check for public job-board result cards."""
+    low = text.lower()
+    if re.search(r"\b(?:вчора|позавчора|тиждень|тижні|день тому|дні тому)\b", low):
+        return False
+    if re.search(r"\b\d+\s*(?:год|год\.|години|годин|хв|хвилин)\s*(?:тому|назад)", low):
+        return True
+    return any(marker in low for marker in ("сьогодні", "щойно", "today", "just now"))
+
+
+def web_job_posts(source, page_url, now):
+    """Extract recent waiter-role cards from public search pages."""
+    html = get_page(page_url)
+    posts = []
+    anchors = list(re.finditer(
+        r'<a\b[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a>',
+        html, re.S | re.I
+    ))
+    for index, match in enumerate(anchors):
+        href, anchor_html = match.group(1), match.group(2)
+        absolute_url = urljoin(page_url, unescape(href))
+        if source == "Work.ua" and "/jobs/" not in absolute_url:
+            continue
+        if source == "Robota.ua" and "robota.ua" not in absolute_url:
+            continue
+        if source == "RobotaV" and "/vacancies/" not in absolute_url:
+            continue
+
+        start = match.start()
+        next_start = anchors[index + 1].start() if index + 1 < len(anchors) else min(len(html), start + 12000)
+        segment_html = html[start:next_start]
+        card_text = clean_html(segment_html)
+        if len(card_text) < 8 or not recent_web_post(card_text):
+            continue
+        if not relevant(card_text):
+            continue
+
+        text = card_text[:2400]
+        posts.append({
+            "text": text,
+            "link": absolute_url,
+            "source": source,
+            "posted_at": now.isoformat(),
+            "id": f"{source}:{absolute_url}",
+            "hash": fingerprint(text),
+            "gig_type": gig_type(text),
+            "is_relevant": True,
+        })
+    unique = {}
+    for post in posts:
+        unique[post["link"]] = post
+    return list(unique.values())
+
+
 def send_message(text):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     delivered = False
@@ -222,7 +291,9 @@ def main():
     state = load_state()
     found = {}
     successful_channels = 0
+    successful_web_sources = 0
     channel_errors = 0
+    web_source_errors = 0
     relevant_total = 0
     duplicate_ids = 0
     duplicate_hashes = 0
@@ -273,13 +344,39 @@ def main():
             channel_errors += 1
             print(f"ПОМИЛКА ЧИТАННЯ @{channel}: {type(error).__name__}: {error}")
 
-    if successful_channels == 0:
-        raise RuntimeError("Не вдалося прочитати жоден Telegram-канал; перевірте помилки вище.")
+    for source, page_url in WEB_SOURCES:
+        try:
+            posts = web_job_posts(source, page_url, now)
+            successful_web_sources += 1
+            print(
+                f"ДІАГНОСТИКА {source}: сторінку прочитано; "
+                f"свіжих релевантних вакансій — {len(posts)}."
+            )
+            for post in posts:
+                if post["id"] in state["ids"]:
+                    duplicate_ids += 1
+                    print(f"ДУБЛЬ {source} (URL вже є у стані): {post['text'][:160]!r}; {post['link']}")
+                elif post["hash"] in state["hashes"] or post["hash"] in found:
+                    duplicate_hashes += 1
+                    print(f"ДУБЛЬ {source} (повтор тексту): {post['text'][:160]!r}; {post['link']}")
+                else:
+                    found[post["hash"]] = post
+                    print(f"НОВИЙ КАНДИДАТ {source}: {post['text'][:180]!r}; {post['link']}")
+        except Exception as error:
+            web_source_errors += 1
+            print(f"ПОМИЛКА ЧИТАННЯ {source}: {type(error).__name__}: {error}")
+
+    total_sources = len(CHANNELS) + len(WEB_SOURCES)
+    successful_sources = successful_channels + successful_web_sources
+    total_errors = channel_errors + web_source_errors
+    if successful_sources == 0:
+        raise RuntimeError("Не вдалося прочитати жодне джерело; перевірте помилки вище.")
 
     jobs = sorted(found.values(), key=lambda x: x["posted_at"], reverse=True)
     print(
-        f"ПІДСУМОК ПОШУКУ: каналів прочитано {successful_channels}/{len(CHANNELS)}; "
-        f"помилок {channel_errors}; релевантних постів {relevant_total}; "
+        f"ПІДСУМОК ПОШУКУ: джерел прочитано {successful_sources}/{total_sources} "
+        f"(Telegram {successful_channels}/{len(CHANNELS)}, сайти {successful_web_sources}/{len(WEB_SOURCES)}); "
+        f"помилок {total_errors}; релевантних Telegram-постів {relevant_total}; "
         f"нових кандидатів {len(jobs)}; дублів за ID {duplicate_ids}; "
         f"дублів за текстом {duplicate_hashes}."
     )
@@ -293,7 +390,7 @@ def main():
     sent = 0
     for job in jobs[:25]:
         message = (
-            "🆕 ПІДРОБІТОК ОФІЦІАНТОМ У ЛЬВОВІ (до 24 годин)\n\n"
+            "🆕 ВАКАНСІЯ / ЗМІНА ОФІЦІАНТА У ЛЬВОВІ\n\n"
             f"📌 {job['text'][:2600]}\n\n"
             f"🏷 Формат: {job['gig_type']}\n"
             f"🕒 Опубліковано: {job['posted_at']} UTC\n"
