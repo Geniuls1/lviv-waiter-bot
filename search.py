@@ -2,32 +2,55 @@ import os
 import re
 import json
 import hashlib
+from difflib import SequenceMatcher
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from html import unescape
 from email.utils import parsedate_to_datetime
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
-CHAT_IDS = [x for x in [os.getenv("CHAT_ID"), "538589412"] if x]
+CHAT_IDS = list(dict.fromkeys(x.strip() for x in (os.getenv("CHAT_IDS") or os.getenv("CHAT_ID") or "").split(",") if x.strip()))
 
-# Публічні канали, орієнтовані саме на вакансії Львова.
+# Канали з вакансіями, підробітками та роботою у Львові.
+# Недоступний або приватний канал просто дасть помилку в логах, пошук інших триватиме.
 CHANNELS = [
     "waiters_lviv",
     "lvivjob",
     "jobslviv",
+    "Workday_Lviv",
+    "robota_lviv_ua",
+    "rob0ta_Lviv",
 ]
 
-WAITER_KEYWORDS = [
-    "офіціант", "официант", "офіціантка", "официантка",
-    "офіціантом", "официантом", "офіціантів", "официантов",
-    "офіціантки", "официантки", "waiter", "waitress",
-    "waiters", "waitresses",
+# Шукаймо легкі зміни у сфері обслуговування: офіціант — пріоритет,
+# також посудомийка та суміжні неважкі ролі на подіях.
+ROLE_GROUPS = {
+    "Офіціант": [
+        "офіціант", "официант", "офіціантка", "официантка",
+        "офіціантом", "официантом", "waiter", "waitress",
+    ],
+    "Посудомийка": [
+        "посудомий", "посудомой", "мийник посуду", "мойщик посуды",
+        "dishwasher",
+    ],
+    "Легкий персонал заходів": [
+        "ранер", "раннер", "runner", "хостес", "hostess",
+        "помічник офіціанта", "помощник официанта",
+        "персонал на банкет", "персонал на захід", "персонал на мероприятие",
+        "працівник залу", "помічник у зал", "помощник в зал",
+    ],
+}
+
+HEAVY_WORK_EXCLUSIONS = [
+    "вантажник", "грузчик", "різноробоч", "разнорабоч",
+    "будівельник", "строитель", "демонтаж", "складська робота",
+    "складской работник", "важка фізична робота", "тяжелый физический труд",
 ]
 
 # Тип підробітку: слова події враховуються лише разом із посадою офіціанта.
 GIG_KEYWORDS = [
     "підробіт", "разова зміна", "разові зміни", "підміна",
-    "на зміну", "погодинно", "на день", "на один день",
+    "на зміну", "погодинно", "на день", "на 1 день", "на один день",
     "кейтеринг", "кейтереринг", "кейтерінг", "catering",
     "виїзне обслуговування", "виїзний банкет",
     "обслуговування заходу", "банкет", "банкети",
@@ -35,7 +58,10 @@ GIG_KEYWORDS = [
     "день народження", "дні народження", "дня народження",
     "корпоратив", "фуршет", "кава-брейк", "конференція",
     "конференції", "обслуговування подій", "івент", "event",
-    "на виїзд", "на выезд",
+    "на виїзд", "на выезд", "заміна", "замена", "підміна", "подмена",
+    "на завтра", "сьогодні", "сегодня", "терміново", "срочно", "на кілька змін",
+    "на вихідні", "на выходные", "за зміну", "за день", "щоденна оплата",
+    "оплата щодня", "на кілька днів", "на несколько дней",
 ]
 
 # Явно відкидаємо оголошення з іншими містами, якщо вони названі в тексті.
@@ -51,7 +77,7 @@ OTHER_CITIES = [
 ]
 
 STATE_FILE = ".job_state.json"
-MAX_AGE = timedelta(hours=24)
+MAX_AGE = timedelta(hours=48)
 MAX_SEEN = 12000
 
 
@@ -62,9 +88,10 @@ def load_state():
             return {
                 "ids": set(state.get("ids", [])),
                 "hashes": set(state.get("hashes", [])),
+                "samples": list(state.get("samples", [])),
             }
     except (FileNotFoundError, json.JSONDecodeError, TypeError):
-        return {"ids": set(), "hashes": set()}
+        return {"ids": set(), "hashes": set(), "samples": []}
 
 
 def save_state(state):
@@ -72,6 +99,7 @@ def save_state(state):
         json.dump({
             "ids": list(state["ids"])[-MAX_SEEN:],
             "hashes": list(state["hashes"])[-MAX_SEEN:],
+            "samples": state.get("samples", [])[-1500:],
         }, f, ensure_ascii=False)
 
 
@@ -110,8 +138,17 @@ def parse_post_date(chunk):
 
 def relevant(text):
     low = text.lower()
-    has_waiter_role = any(word in low for word in WAITER_KEYWORDS)
-    if not has_waiter_role:
+    has_target_role = any(
+        word in low
+        for words in ROLE_GROUPS.values()
+        for word in words
+    )
+    if not has_target_role:
+        return False
+
+    # Не надсилаємо важку фізичну роботу, навіть якщо в тексті є слово
+    # "офіціант" або "підробіток".
+    if any(word in low for word in HEAVY_WORK_EXCLUSIONS):
         return False
 
     # Канали в списку мають львівську тематику. Якщо автор явно вказав інше місто,
@@ -119,19 +156,51 @@ def relevant(text):
     if any(city in low for city in OTHER_CITIES):
         return False
 
+    # Event jobs (weddings, banquets, birthdays) are accepted as freelance
+    # even when the word "підробіток" is absent from the announcement.
+    if not any(word in low for word in GIG_KEYWORDS):
+        return False
+
     return True
+
+
+def role_type(text):
+    low = text.lower()
+    for label, words in ROLE_GROUPS.items():
+        if any(word in low for word in words):
+            return label
+    return "Персонал заходу"
 
 
 def gig_type(text):
     low = text.lower()
     matches = [word for word in GIG_KEYWORDS if word in low]
-    return ", ".join(matches[:4]) if matches else "зміна офіціанта"
+    return ", ".join(matches[:4]) if matches else "разова зміна"
+
+
+def normalized_text(text):
+    value = (text or "").lower()
+    value = re.sub(r"https?://\S+|t\.me/\S+", " ", value)
+    value = re.sub(r"@\w+", " ", value)
+    value = re.sub(r"\\+?\d[\d\\s()\\-]{7,}\d", " ", value)
+    value = re.sub(r"[^0-9a-zа-яіїєґ]+", " ", value)
+    return " ".join(value.split())
+
+
+def similar_post(left, right):
+    a, b = normalized_text(left), normalized_text(right)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    ratio = SequenceMatcher(None, a, b).ratio()
+    a_words, b_words = set(a.split()), set(b.split())
+    overlap = len(a_words & b_words) / max(1, len(a_words | b_words))
+    return ratio >= 0.90 or overlap >= 0.88
 
 
 def fingerprint(text):
-    normalized = re.sub(r"[^0-9a-zа-яіїєґ]+", " ", text.lower())
-    normalized = " ".join(normalized.split())
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    return hashlib.sha256(normalized_text(text).encode("utf-8")).hexdigest()
 
 
 def telegram_posts(channel, now):
@@ -169,6 +238,7 @@ def telegram_posts(channel, now):
             "id": f"{channel}:{message_id}",
             "hash": fingerprint(text),
             "gig_type": gig_type(text),
+            "role_type": role_type(text),
         })
     return posts
 
@@ -206,7 +276,13 @@ def main():
         try:
             posts = telegram_posts(channel, now)
             for post in posts:
-                if post["id"] not in state["ids"] and post["hash"] not in state["hashes"]:
+                duplicate = (
+                    post["id"] in state["ids"]
+                    or post["hash"] in state["hashes"]
+                    or any(similar_post(post["text"], sample) for sample in state.get("samples", [])[-1500:])
+                    or any(similar_post(post["text"], old["text"]) for old in found.values())
+                )
+                if not duplicate:
                     found.setdefault(post["hash"], post)
             print(f"Telegram @{channel}: свіжих вакансій офіціанта {len(posts)}")
         except Exception as error:
@@ -220,8 +296,9 @@ def main():
     sent = 0
     for job in jobs[:25]:
         message = (
-            "🆕 ПІДРОБІТОК ОФІЦІАНТОМ У ЛЬВОВІ (до 24 годин)\n\n"
+            "🆕 ПІДРОБІТОК У ЛЬВОВІ (до 24 годин)\n\n"
             f"📌 {job['text'][:2600]}\n\n"
+            f"👩‍🍳 Тип роботи: {job['role_type']}\n"
             f"🏷 Формат: {job['gig_type']}\n"
             f"🕒 Опубліковано: {job['posted_at']} UTC\n"
             f"📣 Джерело: {job['source']}\n"
@@ -230,10 +307,11 @@ def main():
         if send_message(message):
             state["ids"].add(job["id"])
             state["hashes"].add(job["hash"])
+            state.setdefault("samples", []).append(normalized_text(job["text"]))
             sent += 1
 
     save_state(state)
-    print(f"Надіслано нових унікальних вакансій офіціанта у Львові: {sent}")
+    print(f"Надіслано нових унікальних підробітків у Львові: {sent}")
 
 
 if __name__ == "__main__":
