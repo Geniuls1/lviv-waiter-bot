@@ -33,7 +33,6 @@ CHANNELS = [
 ]
 
 WEB_SOURCES = [
-    ("Work.ua", "https://www.work.ua/jobs-lviv-%D0%BE%D1%84%D0%B8%D1%86%D0%B8%D0%B0%D0%BD%D1%82/"),
     ("Robota.ua", "https://robota.ua/ua/zapros/ofitsiant/lviv"),
     ("RobotaV", "https://robotav.lviv.ua/vacancies/c/hrf/"),
 ]
@@ -48,6 +47,9 @@ WAITER_KEYWORDS = [
 
 # Додаткові прийнятні підробітки. Не включати важку фізичну працю.
 HOSTESS_KEYWORDS = ["хостес", "hostess", "адміністратор залу", "зустріч гостей"]
+CLEANING_ONLY_KEYWORDS = ["працівник прибирання", "працівниця прибирання", "прибиральник",
+                          "прибиральниця", "клінінг", "клининг", "покоївка", "горничная",
+                          "господиня", "домробітниця"]
 DISHWASHER_KEYWORDS = ["мийник посуду", "мийниця посуду", "миття посуду",
                        "посудомийник", "посудомийниця", "посудомийка",
                        "мойщик посуды", "мойщица посуды", "dishwasher"]
@@ -192,6 +194,11 @@ def relevant(text):
     if not (has_waiter_role or has_auxiliary_role or has_event_role):
         return False
 
+    # Не плутати господиню/прибиральницю з хостес або персоналом залу.
+    has_cleaning_only_title = any(word in low for word in CLEANING_ONLY_KEYWORDS)
+    if has_cleaning_only_title and not (has_waiter_role or has_event_role or any(word in low for word in DISHWASHER_KEYWORDS)):
+        return False
+
     # Не підсовувати важку фізичну роботу як альтернативу для хостес/миття посуду.
     if has_auxiliary_role and any(word in low for word in HEAVY_WORK_KEYWORDS):
         return False
@@ -303,21 +310,13 @@ def web_job_posts(source, page_url, now):
     for index, match in enumerate(anchors):
         href, anchor_html = match.group(1), match.group(2)
         absolute_url = urljoin(page_url, unescape(href))
-        if source == "Work.ua" and "/jobs/" not in absolute_url:
-            continue
         if source == "Robota.ua" and "robota.ua" not in absolute_url:
             continue
         if source == "RobotaV" and "/vacancies/" not in absolute_url:
             continue
 
         start = match.start()
-        if source == "Work.ua":
-            next_heading = re.search(r"<h[23]\b", html[match.end():], re.I)
-            next_start = match.end() + next_heading.start() if next_heading else min(len(html), start + 12000)
-        else:
-            segment_html = anchor_html
-        if source == "Work.ua":
-            segment_html = html[start:next_start]
+        segment_html = anchor_html
         card_text = clean_html(segment_html)
         if len(card_text) < 8 or not recent_web_post(card_text):
             continue
@@ -360,9 +359,11 @@ def send_message(text):
                 delivered = True
                 print("Telegram: повідомлення успішно прийняте до доставки одному з чатів.")
             else:
-                print(f"Telegram повернув помилку надсилання: {result}")
+                print(f"Telegram відхилив надсилання: error_code={result.get('error_code')}; description={result.get('description', 'невідома помилка')}")
         except Exception as error:
-            print(f"Не вдалося надіслати повідомлення в один із чатів: {error}")
+            # Не виводимо URL запиту: він містить секретний BOT_TOKEN.
+            reason = getattr(error, "reason", None)
+            print(f"Помилка надсилання в Telegram: {type(error).__name__}; причина={type(reason).__name__ if reason else 'невідома'}")
     return delivered
 
 
@@ -477,6 +478,7 @@ def main():
         return
 
     sent = 0
+    failed = 0
     for job in jobs[:25]:
         message = (
             "🆕 ПІДРОБІТОК / РОБОТА У ЛЬВОВІ\n\n"
@@ -490,11 +492,13 @@ def main():
             state["ids"].add(job["id"])
             state["hashes"].add(job["hash"])
             sent += 1
+        else:
+            failed += 1
 
     save_state(state)
     print(
-        f"ФІНАЛ: успішно надіслано {sent} із {len(jobs[:25])} вакансій. "
-        f"Стан дедуплікації збережено."
+        f"ФІНАЛ: успішно надіслано {sent} із {len(jobs[:25])} вакансій; "
+        f"помилок доставки {failed}. Стан дедуплікації збережено лише для доставлених вакансій."
     )
 
 
