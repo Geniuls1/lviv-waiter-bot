@@ -423,8 +423,10 @@ def main():
 
     jobs = sorted(
         found.values(),
-        key=lambda x: (priority_rank(x), x["posted_at"]),
-        reverse=False,
+        key=lambda x: (
+            priority_rank(x),
+            -datetime.fromisoformat(x["posted_at"].replace("Z", "+00:00")).timestamp(),
+        ),
     )
     print(
         f"ПІДСУМОК ПОШУКУ: джерел прочитано {successful_sources}/{total_sources} "
