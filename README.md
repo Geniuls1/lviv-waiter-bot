@@ -1,52 +1,54 @@
 # lviv-waiter-bot
 
-Freelance waiter job finder in Lviv.
+Telegram vacancy monitor for waiter / waiter assistant / runner jobs in Lviv.
 
-## Sources scanned automatically
+## Automated sources
 
-The bot reads public Telegram previews (last 24 hours) from the following sources:
+### Telegram public previews
 
-- `@waiters_lviv` — waiter/barista/bartender vacancies
-- `@lvivjob`, `@jobslviv`
-- `@yerobotalv`
-- `@rabota_lvovq`
-- `@lvov_rabota_robotaq`
-- `@joblviv` (chat)
-- `@work_job_lviv` (chat)
-- `@Robota_Lviv_Jobs` (chat)
-- `@Lviv_robota` (chat)
-- `@lvivrobota_ua` (chat)
-- `@lvivworkup` (chat)
+The bot checks public Telegram web previews:
 
-Some public Telegram groups do not expose a web preview. The bot logs a read error for those sources; a link in this list does not mean messages are accessible. The bot only sends posts matching waiter-related keywords and the Lviv filter.
+- `@waiters_lviv` — waiter-specific Lviv vacancies
+- `@lvivjob`, `@jobslviv` — Lviv vacancy channels
+- `@yerobotalv`, `@rabota_lvovq`, `@lvov_rabota_robotaq`
+- `@joblviv`, `@work_job_lviv`, `@Robota_Lviv_Jobs`
+- `@Lviv_robota`, `@lvivrobota_ua`, `@lvivworkup`
+- `@rob0ta_Lviv`, `@LVIVCITY_robota`, `@robota_lviv_vacancy`
 
-## Additional Viber communities (manual join / review)
+Some group links may not expose a public message preview. A configured source is not counted as readable until the scheduled run confirms it; see the Actions logs for `ДІАГНОСТИКА` and `ПОМИЛКА ЧИТАННЯ`.
 
-These public invite links were found for Lviv job communities:
+### Public job-board pages
 
-- [Є робота! Львів (Viber)](https://invite.viber.com/?g2=AQA4KcPKJn8dKEwV2cuRFneZOr2fRIsnHVnilQ8wDcXh6HR%2Fh%2BFwUO%2BeX9HtG2K9&lang=uk)
-- [Робота Львів (Viber)](https://invite.viber.com/?g2=AQBmxL4mRRtkP0lvsH8mf04DEMu94TnILtjJ2PA8fbKaiynCcM2QrdR2YSKXnF7p)
-- [Robotalviv / робота Львів (Viber)](https://invite.viber.com/?g2=AQBRdYMAzkjGUkptUO5WFM3fciID8XA%2FS9E%2Fhpvldf0GwSuzrtf2gUetb3KxHeGe&lang=null&mi=1380)
-- [UA Вакансії. Львів. Робота (Viber)](https://invite.viber.com/?g2=AQBkFj4kG6%2BA1FJj5yB7Ss1RnNK8k%2FLg9Ibv0ytlXNiW0U%2B4iRMrMyhQ6jYuKZRK)
+The bot also checks public search result pages for fresh waiter-related posts:
 
-**Viber limitation:** an invite link only allows a person to join. It does not grant this Telegram bot access to community messages. Automated reading requires a supported Viber bot/community integration and the appropriate administrator permissions; do not share private account credentials or session files.
+- [Work.ua — waiter jobs in Lviv](https://www.work.ua/jobs-lviv-%D0%BE%D1%84%D0%B8%D1%86%D0%B8%D0%B0%D0%BD%D1%82/)
+- [Robota.ua — waiter jobs in Lviv](https://robota.ua/ua/zapros/ofitsiant/lviv)
+- [RobotaV — Lviv HoReCa vacancies](https://robotav.lviv.ua/vacancies/c/hrf/)
 
-## Job-board alerts to enable
+These are public-page parsers, not authenticated integrations. Job-board markup can change; source errors are logged and do not stop other sources from being scanned. The bot uses a conservative freshness check to avoid sending old search results.
 
-These sites already provide searchable Lviv waiter vacancies. The most reliable way to include their newest listings is to enable their native saved-search notifications and forward relevant alerts to the bot's Telegram chat:
+Jooble offers an official REST API, but requires a separate API key. It is not activated unless `JOOBLE_API_KEY` is configured and the API adapter is added.
 
-- [Work.ua — waiter vacancies in Lviv](https://www.work.ua/jobs-lviv-%D0%BE%D1%84%D1%96%D1%86%D1%96%D0%B0%D0%BD%D1%82/)
-- [Robota.ua — waiter vacancies in Lviv](https://robota.ua/ua/zapros/ofitsiant/lviv)
-- [OLX Робота](https://www.olx.ua/uk/rabota/)
-- [Jooble](https://ua.jooble.org/)
+## Filtering and delivery
 
-Work.ua documents saved-search notifications through email, Telegram, website notifications and push. Configure a saved search for “офіціант” + “Львів”; Robota.ua also offers job-search subscriptions through its service. The bot does not currently scrape authenticated job-board accounts.
+- Waiter, waiter assistant and runner role terms are matched in Ukrainian, Russian and English.
+- A post mentioning another city is not rejected if it also clearly mentions Lviv.
+- Posts are checked for freshness, then deduplicated by source ID / URL and normalized text.
+- Telegram delivery is recorded only after Telegram's API accepts the message.
+- If every source is unavailable, the workflow fails instead of silently reporting zero vacancies.
+- The workflow validates Python syntax before running and limits each job to 10 minutes.
 
-## Configuration
+## Schedule and state
 
-GitHub Actions runs the search on a schedule and can also be started manually with `workflow_dispatch`. Required secrets:
+GitHub Actions runs every 20 minutes (GitHub may delay scheduled workflows) and supports manual `workflow_dispatch`. A concurrency group prevents overlapping runs. Deduplication state is restored and saved with GitHub Actions cache.
+
+Required repository secrets:
 
 - `BOT_TOKEN`
-- `CHAT_ID`
+- `CHAT_ID` (one destination) or `CHAT_IDS` (comma-separated destinations)
 
-The bot reads public Telegram web previews; it does not log in to Telegram user accounts, access private groups, or bypass platform access controls.
+The bot no longer contains a hard-coded recipient ID.
+
+## Viber
+
+Viber invite links do not grant this Telegram bot access to community messages. Private communities require a supported integration and administrator permissions. Do not provide personal account passwords, session files, or authentication codes. Viber is not represented as an automated source until a supported, authorized integration exists.
