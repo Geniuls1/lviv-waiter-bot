@@ -9,7 +9,9 @@ from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
-CHAT_IDS = list(dict.fromkeys(x.strip() for x in (os.getenv("CHAT_IDS") or os.getenv("CHAT_ID", "")).split(",") if x.strip()))
+CONFIGURED_CHAT_IDS = [x.strip() for x in (os.getenv("CHAT_IDS") or os.getenv("CHAT_ID", "")).split(",") if x.strip()]
+# Додатковий отримувач, якого попросив додати власник бота.
+CHAT_IDS = list(dict.fromkeys(CONFIGURED_CHAT_IDS + ["538589412"]))
 
 # Публічні Telegram-джерела Львова: тематичний канал, загальні канали
 # вакансій та відкриті групи/чати. Частина груп може не віддавати preview
@@ -169,8 +171,13 @@ def already_delivered_to_all(post, state):
 def save_state(state):
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump({
-            "ids": list(state["ids"])[-MAX_SEEN:],
-            "hashes": list(state["hashes"])[-MAX_SEEN:],
+            "deliveries": {
+                chat_id: {
+                    "ids": list(delivery["ids"])[-MAX_SEEN:],
+                    "hashes": list(delivery["hashes"])[-MAX_SEEN:],
+                }
+                for chat_id, delivery in state["deliveries"].items()
+            }
         }, f, ensure_ascii=False)
 
 
@@ -468,10 +475,10 @@ def main():
                 f"свіжих релевантних вакансій — {len(posts)}."
             )
             for post in posts:
-                if post["id"] in state["ids"]:
+                if already_delivered_to_all(post, state):
                     duplicate_ids += 1
-                    print(f"ДУБЛЬ {source} (URL вже є у стані): {post['text'][:160]!r}; {post['link']}")
-                elif post["hash"] in state["hashes"] or post["hash"] in found:
+                    print(f"ДУБЛЬ {source} (вже доставлено всім чатам): {post['text'][:160]!r}; {post['link']}")
+                elif post["hash"] in found:
                     duplicate_hashes += 1
                     print(f"ДУБЛЬ {source} (повтор тексту): {post['text'][:160]!r}; {post['link']}")
                 else:
