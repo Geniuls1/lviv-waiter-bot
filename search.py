@@ -30,6 +30,10 @@ CHANNELS = [
     "rob0ta_Lviv",           # Робота | Вакансії | Львів
     "LVIVCITY_robota",       # Робота | Львів
     "robota_lviv_vacancy",   # RobotaV — Telegram + сайт
+    "robota_lviv_ua",
+    "lviv_beejob",
+    "your_work_lviv",
+    "vakansii_lviv_ua",
 ]
 
 WEB_SOURCES = [
@@ -123,7 +127,7 @@ OTHER_CITIES = [
 ]
 
 STATE_FILE = ".job_state.json"
-MAX_AGE = timedelta(hours=24)
+MAX_AGE = timedelta(hours=48)
 MAX_SEEN = 12000
 
 
