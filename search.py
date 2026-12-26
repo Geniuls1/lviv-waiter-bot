@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from html import unescape
 from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin
+from zoneinfo import ZoneInfo
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 CONFIGURED_CHAT_IDS = [x.strip() for x in (os.getenv("CHAT_IDS") or os.getenv("CHAT_ID", "")).split(",") if x.strip()]
@@ -131,6 +132,8 @@ OTHER_CITIES = [
 STATE_FILE = ".job_state.json"
 MAX_AGE = timedelta(hours=48)
 MAX_SEEN = 12000
+BACKFILL_CHAT_ID = "538589412"
+BACKFILL_LOCAL_DATE = "2026-12-25"
 
 
 def load_state():
@@ -157,10 +160,20 @@ def load_state():
 
     for chat_id in CHAT_IDS:
         deliveries.setdefault(chat_id, {"ids": set(), "hashes": set()})
-    return {"deliveries": deliveries}
+    return {"deliveries": deliveries, "backfills": set(state.get("backfills", []))}
+
+
+def is_backfill_post(post):
+    try:
+        posted = datetime.fromisoformat(post["posted_at"].replace("Z", "+00:00"))
+        return posted.astimezone(ZoneInfo("Europe/Kyiv")).date().isoformat() == BACKFILL_LOCAL_DATE
+    except (KeyError, ValueError):
+        return False
 
 
 def already_delivered_to_all(post, state):
+    if is_backfill_post(post) and BACKFILL_CHAT_ID not in state["backfills"]:
+        return False
     return all(
         post["id"] in state["deliveries"][chat_id]["ids"]
         or post["hash"] in state["deliveries"][chat_id]["hashes"]
@@ -177,7 +190,8 @@ def save_state(state):
                     "hashes": list(delivery["hashes"])[-MAX_SEEN:],
                 }
                 for chat_id, delivery in state["deliveries"].items()
-            }
+            },
+            "backfills": list(state.get("backfills", set())),
         }, f, ensure_ascii=False)
 
 
@@ -518,6 +532,8 @@ def main():
     delivered = 0
     failed = 0
     attempted = 0
+    backfill_failed = False
+    backfill_candidates = [job for job in jobs[:25] if is_backfill_post(job)]
     for job in jobs[:25]:
         message = (
             "🆕 ПІДРОБІТОК / РОБОТА У ЛЬВОВІ\n\n"
@@ -529,7 +545,12 @@ def main():
         )
         for chat_id in CHAT_IDS:
             recipient_state = state["deliveries"][chat_id]
-            if job["id"] in recipient_state["ids"] or job["hash"] in recipient_state["hashes"]:
+            force_backfill = (
+                chat_id == BACKFILL_CHAT_ID
+                and is_backfill_post(job)
+                and BACKFILL_CHAT_ID not in state["backfills"]
+            )
+            if not force_backfill and (job["id"] in recipient_state["ids"] or job["hash"] in recipient_state["hashes"]):
                 continue
             attempted += 1
             if send_message(chat_id, message):
@@ -538,16 +559,12 @@ def main():
                 delivered += 1
             else:
                 failed += 1
+                if chat_id == BACKFILL_CHAT_ID and is_backfill_post(job):
+                    backfill_failed = True
 
-    save_state({
-        "deliveries": {
-            chat_id: {
-                "ids": list(delivery["ids"])[-MAX_SEEN:],
-                "hashes": list(delivery["hashes"])[-MAX_SEEN:],
-            }
-            for chat_id, delivery in state["deliveries"].items()
-        }
-    })
+    if backfill_candidates and not backfill_failed:
+        state["backfills"].add(BACKFILL_CHAT_ID)
+    save_state(state)
     print(
         f"ФІНАЛ: доставок {delivered}/{attempted}; помилок доставки {failed}. "
         "Стан збережено окремо для кожного Telegram-чату."
