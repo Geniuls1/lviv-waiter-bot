@@ -513,11 +513,11 @@ def main():
     attempted = 0
     for job in jobs[:25]:
         message = (
-            "🆕 ПІДРОБІТОК / РОБОТА У ЛЬВОВІ\\n\\n"
-            f"📌 {job['text'][:2600]}\\n\\n"
-            f"🏷 Категорія: {job['gig_type']}\\n"
-            f"🕒 {(('Опубліковано: ' + job['posted_at'] + ' UTC') if job['source'].startswith('@') else 'Знайдено під час останньої перевірки')}\\n"
-            f"📣 Джерело: {job['source']}\\n"
+            "🆕 ПІДРОБІТОК / РОБОТА У ЛЬВОВІ\n\n"
+            f"📌 {job['text'][:2600]}\n\n"
+            f"🏷 Категорія: {job['gig_type']}\n"
+            f"🕒 {(('Опубліковано: ' + job['posted_at'] + ' UTC') if job['source'].startswith('@') else 'Знайдено під час останньої перевірки')}\n"
+            f"📣 Джерело: {job['source']}\n"
             f"🔗 {job['link']}"
         )
         for chat_id in CHAT_IDS:
