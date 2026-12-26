@@ -543,15 +543,11 @@ def main():
             f"📣 Джерело: {job['source']}\n"
             f"🔗 {job['link']}"
         )
+        # Синхронна розсилка: якщо вакансія не була доставлена ВСІМ,
+        # надсилаємо її кожному чату. Це вирівнює стрічки отримувачів,
+        # навіть якщо раніше один із них отримав вакансію, а інший — ні.
         for chat_id in CHAT_IDS:
             recipient_state = state["deliveries"][chat_id]
-            force_backfill = (
-                chat_id == BACKFILL_CHAT_ID
-                and is_backfill_post(job)
-                and BACKFILL_CHAT_ID not in state["backfills"]
-            )
-            if not force_backfill and (job["id"] in recipient_state["ids"] or job["hash"] in recipient_state["hashes"]):
-                continue
             attempted += 1
             if send_message(chat_id, message):
                 recipient_state["ids"].add(job["id"])
@@ -559,7 +555,7 @@ def main():
                 delivered += 1
             else:
                 failed += 1
-                if chat_id == BACKFILL_CHAT_ID and is_backfill_post(job):
+                if is_backfill_post(job):
                     backfill_failed = True
 
     if backfill_candidates and not backfill_failed:
