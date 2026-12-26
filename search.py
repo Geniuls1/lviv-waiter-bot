@@ -135,12 +135,35 @@ def load_state():
     try:
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             state = json.load(f)
-            return {
-                "ids": set(state.get("ids", [])),
-                "hashes": set(state.get("hashes", [])),
-            }
     except (FileNotFoundError, json.JSONDecodeError, TypeError):
-        return {"ids": set(), "hashes": set()}
+        state = {}
+
+    deliveries = {}
+    for chat_id, delivery in state.get("deliveries", {}).items():
+        deliveries[str(chat_id)] = {
+            "ids": set(delivery.get("ids", [])),
+            "hashes": set(delivery.get("hashes", [])),
+        }
+
+    # Старий спільний стан переносимо на перший чат (власника бота).
+    # Інші чати отримають вакансії, які раніше могли бути пропущені.
+    if not deliveries and CHAT_IDS:
+        deliveries[CHAT_IDS[0]] = {
+            "ids": set(state.get("ids", [])),
+            "hashes": set(state.get("hashes", [])),
+        }
+
+    for chat_id in CHAT_IDS:
+        deliveries.setdefault(chat_id, {"ids": set(), "hashes": set()})
+    return {"deliveries": deliveries}
+
+
+def already_delivered_to_all(post, state):
+    return all(
+        post["id"] in state["deliveries"][chat_id]["ids"]
+        or post["hash"] in state["deliveries"][chat_id]["hashes"]
+        for chat_id in CHAT_IDS
+    )
 
 
 def save_state(state):
@@ -344,31 +367,35 @@ def web_job_posts(source, page_url, now):
     return list(unique.values())
 
 
-def send_message(text):
+def send_message(chat_id, text):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    delivered = False
-    for chat_id in CHAT_IDS:
-        data = json.dumps({
-            "chat_id": chat_id,
-            "text": text[:4000],
-            "disable_web_page_preview": True,
-        }).encode("utf-8")
-        request = urllib.request.Request(
-            url, data=data, headers={"Content-Type": "application/json"}
+    data = json.dumps({
+        "chat_id": chat_id,
+        "text": text[:4000],
+        "disable_web_page_preview": True,
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        url, data=data, headers={"Content-Type": "application/json"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            result = json.loads(response.read())
+        if result.get("ok"):
+            print(f"Telegram: успішна доставка в чат {chat_id}.")
+            return True
+        print(
+            f"Telegram відхилив надсилання в чат {chat_id}: "
+            f"error_code={result.get('error_code')}; "
+            f"description={result.get('description', 'невідома помилка')}"
         )
-        try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                result = json.loads(response.read())
-            if result.get("ok"):
-                delivered = True
-                print("Telegram: повідомлення успішно прийняте до доставки одному з чатів.")
-            else:
-                print(f"Telegram відхилив надсилання: error_code={result.get('error_code')}; description={result.get('description', 'невідома помилка')}")
-        except Exception as error:
-            # Не виводимо URL запиту: він містить секретний BOT_TOKEN.
-            reason = getattr(error, "reason", None)
-            print(f"Помилка надсилання в Telegram: {type(error).__name__}; причина={type(reason).__name__ if reason else 'невідома'}")
-    return delivered
+    except Exception as error:
+        # Не виводимо URL запиту: він містить секретний BOT_TOKEN.
+        reason = getattr(error, "reason", None)
+        print(
+            f"Помилка надсилання в чат {chat_id}: {type(error).__name__}; "
+            f"причина={type(reason).__name__ if reason else 'невідома'}"
+        )
+    return False
 
 
 def main():
@@ -410,10 +437,10 @@ def main():
                     )
                     continue
 
-                if post["id"] in state["ids"]:
+                if already_delivered_to_all(post, state):
                     duplicate_ids += 1
                     reason = "ID вже є у стані"
-                elif post["hash"] in state["hashes"] or post["hash"] in found:
+                elif post["hash"] in found:
                     duplicate_hashes += 1
                     reason = "текст уже надсилався або повторюється в іншому каналі"
                 else:
@@ -481,28 +508,42 @@ def main():
         )
         return
 
-    sent = 0
+    delivered = 0
     failed = 0
+    attempted = 0
     for job in jobs[:25]:
         message = (
-            "🆕 ПІДРОБІТОК / РОБОТА У ЛЬВОВІ\n\n"
-            f"📌 {job['text'][:2600]}\n\n"
-            f"🏷 Категорія: {job['gig_type']}\n"
-            f"🕒 {(('Опубліковано: ' + job['posted_at'] + ' UTC') if job['source'].startswith('@') else 'Знайдено під час останньої перевірки')}\n"
-            f"📣 Джерело: {job['source']}\n"
+            "🆕 ПІДРОБІТОК / РОБОТА У ЛЬВОВІ\\n\\n"
+            f"📌 {job['text'][:2600]}\\n\\n"
+            f"🏷 Категорія: {job['gig_type']}\\n"
+            f"🕒 {(('Опубліковано: ' + job['posted_at'] + ' UTC') if job['source'].startswith('@') else 'Знайдено під час останньої перевірки')}\\n"
+            f"📣 Джерело: {job['source']}\\n"
             f"🔗 {job['link']}"
         )
-        if send_message(message):
-            state["ids"].add(job["id"])
-            state["hashes"].add(job["hash"])
-            sent += 1
-        else:
-            failed += 1
+        for chat_id in CHAT_IDS:
+            recipient_state = state["deliveries"][chat_id]
+            if job["id"] in recipient_state["ids"] or job["hash"] in recipient_state["hashes"]:
+                continue
+            attempted += 1
+            if send_message(chat_id, message):
+                recipient_state["ids"].add(job["id"])
+                recipient_state["hashes"].add(job["hash"])
+                delivered += 1
+            else:
+                failed += 1
 
-    save_state(state)
+    save_state({
+        "deliveries": {
+            chat_id: {
+                "ids": list(delivery["ids"])[-MAX_SEEN:],
+                "hashes": list(delivery["hashes"])[-MAX_SEEN:],
+            }
+            for chat_id, delivery in state["deliveries"].items()
+        }
+    })
     print(
-        f"ФІНАЛ: успішно надіслано {sent} із {len(jobs[:25])} вакансій; "
-        f"помилок доставки {failed}. Стан дедуплікації збережено лише для доставлених вакансій."
+        f"ФІНАЛ: доставок {delivered}/{attempted}; помилок доставки {failed}. "
+        "Стан збережено окремо для кожного Telegram-чату."
     )
 
 
